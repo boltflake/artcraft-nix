@@ -28,9 +28,10 @@ rec {
   desktop = appNames ++ [ "artcraft-studio" ];
   # Every package from a repository release.
   all = desktop ++ companions;
-  # The tools, which come from no release.
+  # The tools, which come from no release (and the font set).
   tools = [
     "doctor"
+    "fonts"
     "init"
   ];
 }

@@ -69,6 +69,18 @@ jobs:
         run: |
           sudo chmod 666 /dev/kvm
           nix build --no-link -L .#legacyPackages.x86_64-linux.ci.vmTests.resolver
+      # The font folder, in a VM: WordCraft finds a font through it
+      # (lib/vm-fonts.nix). KVM too.
+      - name: The font folder VM test
+        if: matrix.system == 'x86_64-linux' && matrix.part == 'flake'
+        timeout-minutes: 30
+        run: nix build --no-link -L .#legacyPackages.x86_64-linux.ci.vmTests.fonts
+      # The unfree fonts' families (lib/font-catalogue.nix), here only, so
+      # no update run waits on their downloads.
+      - name: The unfree fonts
+        if: matrix.part == 'flake'
+        timeout-minutes: 20
+        run: nix build --no-link -L .#legacyPackages.${{ matrix.system }}.ci.fontsUnfree
       # A job that succeeds has written its own result, so an earlier
       # attempt's artifact can't stand in for it.
       - name: The result was written

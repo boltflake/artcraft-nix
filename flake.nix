@@ -65,7 +65,7 @@
           pkgs.callPackage ./lib/package-checks.nix { inherit packages; }
         );
       # A NixOS-stable suite: every package check of the set, plus the module
-      # on it, each named <prefix><check>.
+      # and the font catalogue on it, each named <prefix><check>.
       suiteFor =
         system: prefix: set:
         lib.mapAttrs' (n: v: lib.nameValuePair "${prefix}${n}" v) (
@@ -78,6 +78,9 @@
               nixosPath = stableSrc;
               onStable = true;
             };
+            # The fonts on NixOS stable's packages (the module installs the
+            # user's own nixpkgs' fonts).
+            font-catalogue = (stablePkgsFor system).callPackage ./lib/font-catalogue.nix { };
           }
         );
     in
@@ -192,6 +195,26 @@
           # Too heavy for `checks` (it needs KVM): the hosts file through
           # glibc and systemd-resolved (lib/vm-test.nix).
           vmTests.resolver = import ./lib/vm-test.nix {
+            inherit self;
+            pkgs = pkgsFor system;
+          };
+          # The unfree fonts' families (lib/font-catalogue.nix): apart from
+          # `checks`, so no update run waits on sourceforge or Microsoft.
+          fontsUnfree =
+            (import nixpkgs {
+              inherit system;
+              overlays = [ ];
+              config.allowUnfree = true;
+            }).callPackage
+              ./lib/font-catalogue.nix
+              {
+                name = "fonts-unfree";
+                groups = [ "office" ];
+                unfree = true;
+              };
+          # The font folder, in a VM: WordCraft finds a font through it
+          # (lib/vm-fonts.nix). KVM, like the resolver.
+          vmTests.fonts = import ./lib/vm-fonts.nix {
             inherit self;
             pkgs = pkgsFor system;
           };

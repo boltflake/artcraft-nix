@@ -18,7 +18,8 @@ project, not affiliated with or endorsed by the ArtCraft team.
   valid signature from upstream's release key, and every download must match
   it.
 - **One line to install.** `programs.artcraft.enable = true;` installs every
-  desktop app, Studio, and `artcraft-nix doctor`.
+  desktop app, Studio, the fonts listed in the apps
+  ([Fonts](#fonts-programsartcraftfonts)), and `artcraft-nix doctor`.
 - **Nix stays in charge.** Built-in updaters can't replace the apps. When
   you see the update prompt and artcraft-nix has published that version, run
   `nix flake update artcraft-nix` and rebuild ([other setups](#updating)).
@@ -29,6 +30,7 @@ project, not affiliated with or endorsed by the ArtCraft team.
 - [Setup](#setup)
 - [Packages](#packages)
 - [The NixOS module](#the-nixos-module)
+- [Fonts: `programs.artcraft.fonts`](#fonts-programsartcraftfonts)
 - [Updating](#updating)
 - [What leaves your machine](#what-leaves-your-machine)
 - [Studio's analytics: `hostFileBlockAnalytics`](#studios-analytics-hostfileblockanalytics)
@@ -260,6 +262,7 @@ by your package manager, which can shadow Nix's.
 | --- | --- |
 | `default` | Every desktop app and Studio, in one environment (not the two companions) |
 | `doctor` | `artcraft-nix doctor` ([below](#when-something-isnt-working-artcraft-nix-doctor)) |
+| `fonts` | The fonts listed in the apps, the free ones ([Fonts](#fonts-programsartcraftfonts)) |
 | `init` | Makes a NixOS system that isn't a flake yet into one with the apps |
 
 Each Craft App also installs its `-cli` (for example `photocraft-cli`).
@@ -295,6 +298,11 @@ There's no NixOS service for it yet.
 | `apps` | `null` | Install only these packages, by name: any app, `artcraft-studio`, `pdfcraft-cli`, `figcraft-server`. A name that isn't one fails evaluation. |
 | `excludeApps` | `[ ]` | Leave these out. |
 | `nixpkgs` | `"unstable"` | Whose libraries the apps load: `"unstable"` or `"stable"` ([NixOS stable](#nixos-stable)). |
+| `fonts.enable` | `true` | With `enable`, install the fonts listed in the apps and make the system's fonts visible to the apps that don't read fontconfig ([Fonts](#fonts-programsartcraftfonts)). |
+| `fonts.include` | `null` | Install only these fonts, by entry or group. `null` is the groups `office`, `metric`, `lookalikes` and `defaults`. A name that isn't one fails evaluation. |
+| `fonts.exclude` | `[ ]` | Leave these entries or groups out. |
+| `fonts.unfree` | `allowUnfree` | Install the unfree fonts (Aptos, the core fonts, the Vista fonts). |
+| `fonts.folder` | `"all"` | What `/usr/local/share/fonts/artcraft-nix` holds: `"all"` of `fonts.packages`, only the `"artcraft"` fonts, or `"none"` (no folder). |
 | `hostFileBlockAnalytics` | `false` | Block Studio's analytics loaders in `/etc/hosts`, for the whole machine. Read [the section](#studios-analytics-hostfileblockanalytics) first. |
 
 With `enable`, the module also sets `hardware.graphics.enable` (as a
@@ -327,6 +335,96 @@ nixpkgs packages ten of the apps itself, from storytold's own repositories
 WordCraft, DeckCraft, CADCraft, GridCraft). The overlay replaces those with
 this flake's tested, current builds; a check makes sure that's only ever
 done for the same program.
+
+## Fonts: `programs.artcraft.fonts`
+
+Documents ask for fonts by name, mostly Office's: Aptos, Calibri, Arial,
+Times New Roman. Without them, the apps draw the text in a substitute, with
+different widths, so lines and pages break in other places. With `enable`,
+the module installs the fonts listed in the apps' font menus, default
+documents, themes and substitution tables, about 82 MB by default (65 MB
+without the unfree ones). The lean choice, the Office fonts and their free
+metric twins, is about 24 MB (7.5 MB free):
+
+```nix
+programs.artcraft.fonts.include = [ "office" "metric" ];
+# or everything but a group or a font:
+programs.artcraft.fonts.exclude = [ "lookalikes" ];
+# or none at all (the folder below stays):
+programs.artcraft.fonts.include = [ ];
+# or nothing, folder included:
+programs.artcraft.fonts.enable = false;
+```
+
+| Group | Entry | Families | Licence | Size |
+| --- | --- | --- | --- | --- |
+| `office` | `aptos` | Aptos, Aptos Display, Aptos Narrow, Aptos Serif, Aptos Mono | unfree | 5.6 MB |
+| | `corefonts` | Arial, Arial Black, Courier New, Georgia, Impact, Tahoma, Times New Roman, Trebuchet MS, Verdana, Comic Sans MS, Andale Mono, Webdings | unfree | 5.4 MB |
+| | `vista-fonts` | Calibri, Cambria, Cambria Math, Candara, Consolas, Constantia, Corbel | unfree | 5.6 MB |
+| `metric` | `liberation` | Liberation Sans, Serif and Mono (Arial's, Times New Roman's and Courier New's widths) | OFL | 4.2 MB |
+| | `liberation-sans-narrow` | Liberation Sans Narrow (Arial Narrow's) | GPL 2.0 | 0.5 MB |
+| | `carlito` | Carlito (Calibri's) | OFL | 2.6 MB |
+| | `caladea` | Caladea (Cambria's) | Apache 2.0 | 0.2 MB |
+| `lookalikes` | `inter` | Inter | OFL | 12.6 MB |
+| | `lato` | Lato | OFL | 11.3 MB |
+| | `merriweather` | Merriweather | OFL | 2.0 MB |
+| | `montserrat` | Montserrat | OFL | 5.5 MB |
+| | `nunito-sans` | Nunito Sans | OFL | 2.2 MB |
+| | `open-sans` | Open Sans | Apache 2.0 | 2.7 MB |
+| | `playfair-display` | Playfair Display | OFL | 0.6 MB |
+| | `poppins` | Poppins | OFL | 3.5 MB |
+| | `roboto` | Roboto | OFL | 7.8 MB |
+| | `tex-gyre-pagella` | TeX Gyre Pagella (a Palatino) | LPPL 1.3c | 0.9 MB |
+| `defaults` | `source-sans` | Source Sans 3 | OFL | 3.8 MB |
+| | `source-serif` | Source Serif 4 | OFL | 2.4 MB |
+| | `jetbrains-mono` | JetBrains Mono | OFL | 2.3 MB |
+| `extras` (only by name) | `dejavu`, `noto`, `noto-cjk`, `nanum`, `lxgw-wenkai`, `biz-ud-gothic`, `ibm-plex-sans` | the fallbacks the apps embed already, and IBM Plex Sans (FigCraft's for Sketch files) | free | 408 MB together |
+
+Where they come from: GridCraft's font box lists the Office fonts;
+WordCraft's default document is in Aptos; DeckCraft's themes use the
+`lookalikes`, and its substitution table sends a missing Office font to one
+(Segoe UI, Tahoma and Verdana to Inter, Century Gothic and Trebuchet MS to
+Montserrat, Garamond and Palatino to Merriweather); WordCraft's sends
+Calibri to Carlito, Cambria to Caladea, Arial to Liberation Sans and
+Palatino to TeX Gyre Pagella; EffectCraft's sends Arial Narrow to
+Liberation Sans Narrow. The `defaults` are WordCraft's, DesignCraft's and
+VectorCraft's default text fonts, which DeckCraft otherwise swaps for
+others. Where nixpkgs has a font in several formats, only one is kept (as
+TTF or OTF, never both), so no face is installed twice.
+
+**Unfree fonts** (`aptos`, `corefonts`, `vista-fonts`) follow nixpkgs'
+`allowUnfree`: without it you get the free ones, and no error. Then an
+`include` that names one (or the `office` group) leaves it out with a
+warning. `programs.artcraft.fonts.unfree = true` asks for them whatever
+`allowUnfree` says: if nixpkgs doesn't allow them, the rebuild stops with
+nixpkgs' own unfree error (with `allowUnfreePredicate`, allow
+`microsoft-aptos-fonts`, `corefonts` and `vista-fonts`). Aptos comes from
+Microsoft's own free download.
+
+**Not packaged, because they can't be:** Segoe UI, Helvetica and Helvetica
+Neue, Garamond, Century Gothic, Gill Sans, Futura, Avenir, Franklin Gothic,
+Palatino, Book Antiqua, Menlo, Monaco, SF Mono, Minion and Myriad, Yu
+Gothic, MS Mincho, Microsoft YaHei, Malgun Gothic, PingFang and Hiragino.
+The apps already substitute them by name with the fonts above; fontconfig
+aliases wouldn't help, since the apps match names themselves.
+
+**The font folder.** Six of the apps (WordCraft, GridCraft, DesignCraft,
+FilmCraft, TextureCraft and AniCraft) don't read fontconfig, so on NixOS
+they can't see `fonts.packages`. They do look in `/usr/local/share/fonts`,
+so the module links `/usr/local/share/fonts/artcraft-nix` to the system's
+fonts, and you no
+longer need copies of them in `~/.local/share/fonts`. `fonts.folder` picks
+what the link shows: `"all"` of `fonts.packages` (the default), only the
+`"artcraft"` fonts, or `"none"`. Nothing already in
+`/usr/local/share/fonts` is changed. One limit: GridCraft's Python cells
+run in a sandbox that can't follow the link, so their plots don't get
+these fonts.
+
+**Without the module**, `packages.<system>.fonts` (`pkgs.artcraft-nix.fonts`
+through the overlay) is the default selection's free fonts;
+`.override { include = [ … ]; exclude = [ … ]; unfree = true; }` changes it
+(unfree needs `allowUnfree`). Put it in `fonts.packages`; the folder is the
+module's.
 
 ## Updating
 
@@ -601,6 +699,8 @@ The module installs `artcraft-nix doctor`; without it, run
   ICDs), or on another distribution whether you're running under nixGL;
 - whether a desktop portal answers on the session bus, or `zenity` is there,
   for file dialogs;
+- the module's font folder, `/usr/local/share/fonts/artcraft-nix`, which
+  some apps need to see the system's fonts ([Fonts](#fonts-programsartcraftfonts));
 - Studio's analytics block in `/etc/hosts`, and proxies that bypass it.
 
 ```

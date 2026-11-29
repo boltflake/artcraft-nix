@@ -52,12 +52,15 @@ let
   desktop = lib.filterAttrs (n: p: !builtins.elem n companions && !(p.meta.unavailable or false)) set;
 
   tools = {
-    # `artcraft-nix doctor` and `artcraft-nix-init`.
+    # `artcraft-nix doctor`, `artcraft-nix-init`, and the font set.
     doctor = callPackage ./doctor/package.nix {
       inherit nixpkgs;
       packages = set;
     };
     init = callPackage ./init/package.nix { };
+    # The fonts listed in the apps (lib/fonts.nix): the default selection, free
+    # ones only here (`.override { unfree = true; }` with allowUnfree).
+    fonts = callPackage ./fonts { };
   };
 in
 set

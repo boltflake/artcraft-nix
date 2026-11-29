@@ -34,6 +34,31 @@ let
   unavailable = builtins.filter isUnavailable chosen;
   installed = map (n: ours.${n}) (builtins.filter (n: !isUnavailable n) chosen);
   appName = lib.types.enum names.all;
+
+  # programs.artcraft.fonts: the selection (pkgs/fonts, from the user's own
+  # nixpkgs whatever `nixpkgs` says: fonts load no libraries), and what the
+  # font folder holds.
+  catalogue = import ../lib/fonts.nix;
+  fontName = lib.types.enum catalogue.names;
+  fontSet = pkgs.callPackage ../pkgs/fonts { inherit (cfg.fonts) include exclude unfree; };
+  # A link to each package's whole output, in a folder of its own, as
+  # fontconfig reads fonts.packages (`<dir>` per package): a font anywhere in
+  # a package is found, and two packages' same-named files both stay. An
+  # entry can be a plain path (fonts.packages is a list of paths): it's
+  # named by its place alone.
+  folderOf =
+    name: packages:
+    pkgs.linkFarm name (
+      lib.imap0 (i: p: {
+        name = if lib.isDerivation p then "${toString i}-${p.name}" else toString i;
+        path = p;
+      }) packages
+    );
+  folder =
+    if cfg.fonts.folder == "all" then
+      folderOf "artcraft-nix-font-folder-all" config.fonts.packages
+    else
+      folderOf "artcraft-nix-font-folder-artcraft" fontSet.passthru.packages;
 in
 {
   _file = ./module.nix;
@@ -79,6 +104,71 @@ in
       '';
     };
 
+    fonts = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          With `enable`, install the fonts listed in the apps (`include`, less
+          `exclude`) and make the system's fonts visible to the apps that
+          look only in `/usr/share/fonts` and `/usr/local/share/fonts`
+          (`folder`). `false` does neither. See the README, "Fonts".
+        '';
+      };
+
+      include = lib.mkOption {
+        type = lib.types.nullOr (lib.types.listOf fontName);
+        default = null;
+        example = [
+          "office"
+          "metric"
+        ];
+        description = ''
+          The fonts to install, by catalogue entry (`aptos`, `carlito`, …)
+          or group (`office`, `metric`, `lookalikes`, `defaults`, `extras`).
+          `null` installs the groups `office`, `metric`, `lookalikes` and
+          `defaults`. A name that isn't one fails evaluation.
+        '';
+      };
+
+      exclude = lib.mkOption {
+        type = lib.types.listOf fontName;
+        default = [ ];
+        example = [ "lookalikes" ];
+        description = "Entries or groups to leave out of what `include` (or its default) installs.";
+      };
+
+      unfree = lib.mkOption {
+        type = lib.types.bool;
+        default = pkgs.config.allowUnfree or false;
+        defaultText = lib.literalExpression "pkgs.config.allowUnfree or false";
+        description = ''
+          Install the unfree fonts (`aptos`, `corefonts`, `vista-fonts`).
+          It follows nixpkgs' `allowUnfree`; with `allowUnfreePredicate`,
+          set it to `true` and allow `microsoft-aptos-fonts`, `corefonts`
+          and `vista-fonts`. `false` leaves them out, with a warning only
+          when `include` names one.
+        '';
+      };
+
+      folder = lib.mkOption {
+        type = lib.types.enum [
+          "all"
+          "artcraft"
+          "none"
+        ];
+        default = "all";
+        description = ''
+          What `/usr/local/share/fonts/artcraft-nix` holds, for WordCraft,
+          GridCraft, DesignCraft, FilmCraft, TextureCraft and AniCraft,
+          which don't read fontconfig and so don't see `fonts.packages`
+          otherwise: `"all"` every font in
+          `fonts.packages` (yours too), `"artcraft"` only the fonts this
+          module installs, `"none"` no folder.
+        '';
+      };
+    };
+
     hostFileBlockAnalytics = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -120,6 +210,28 @@ in
         }."
       ) unavailable;
     })
+    (lib.mkIf (cfg.enable && cfg.fonts.enable) (
+      lib.mkMerge [
+        {
+          fonts.packages = fontSet.passthru.packages;
+          warnings = lib.optional (fontSet.passthru.droppedUnfree != [ ]) (
+            "programs.artcraft.fonts: ${lib.concatStringsSep ", " fontSet.passthru.droppedUnfree} "
+            + "aren't installed: they're unfree, and programs.artcraft.fonts.unfree is false."
+          );
+        }
+        (lib.mkIf (cfg.fonts.folder != "none") {
+          # The link never changes; /etc moves with each generation. Nothing
+          # already there is replaced (`L`, not `L+`, which would delete a
+          # folder in its place), and an existing /usr/local/share/fonts
+          # keeps its owner and mode (`-`); the doctor reports a conflict.
+          environment.etc."artcraft-nix/fonts".source = folder;
+          systemd.tmpfiles.rules = [
+            "d /usr/local/share/fonts - - - - -"
+            "L /usr/local/share/fonts/artcraft-nix - - - - /etc/artcraft-nix/fonts"
+          ];
+        })
+      ]
+    ))
     (lib.mkIf cfg.hostFileBlockAnalytics {
       networking.hosts = {
         "0.0.0.0" = blocked;

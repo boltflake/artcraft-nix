@@ -134,6 +134,33 @@ runCommand "doctor-scenarios" { } ''
   run deb 1 NIXGL=1
   has "$w/root/usr/bin/photocraft is installed by the deb package photocraft"
 
+  # The font folder: none on NixOS is a note; the module's /etc folder with
+  # the link is fine; without the link, or with a link elsewhere, a problem.
+  reset
+  run fonts-none 0
+  has "note: no font folder from the module"
+  reset
+  mkdir -p $w/root/etc/artcraft-nix/fonts $w/root/usr/local/share/fonts
+  ln -s /etc/artcraft-nix/fonts $w/root/usr/local/share/fonts/artcraft-nix
+  run fonts-linked 0
+  has "ok: /usr/local/share/fonts/artcraft-nix links the module's font folder"
+  rm $w/root/usr/local/share/fonts/artcraft-nix
+  run fonts-unlinked 1
+  has "/usr/local/share/fonts/artcraft-nix is missing"
+  has "sudo systemd-tmpfiles --create"
+  ln -s /somewhere/else $w/root/usr/local/share/fonts/artcraft-nix
+  run fonts-elsewhere 1
+  has "points to /somewhere/else, not /etc/artcraft-nix/fonts"
+  rm $w/root/usr/local/share/fonts/artcraft-nix
+  mkdir $w/root/usr/local/share/fonts/artcraft-nix
+  run fonts-folder-in-place 1
+  has "is there, but isn't the module's link"
+  # Not NixOS: no note about the module.
+  reset
+  rm $w/root/etc/NIXOS
+  run fonts-not-nixos 0 NIXGL=1
+  hasnt "no font folder from the module"
+
   # No portal (its name may be activatable, but the Ping doesn't answer):
   # zenity is enough; without it, a problem.
   reset

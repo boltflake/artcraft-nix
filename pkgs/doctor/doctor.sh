@@ -205,6 +205,36 @@ else
     "enable your desktop's portal (xdg.portal.enable = true with its backend), or install zenity"
 fi
 
+section "The font folder (programs.artcraft.fonts.folder)"
+# WordCraft, GridCraft, DesignCraft, FilmCraft, TextureCraft and AniCraft
+# look for fonts only in /usr/share/fonts,
+# /usr/local/share/fonts and the home folders. The module's folder
+# (/etc/artcraft-nix/fonts, each generation's) reaches them through a link
+# systemd-tmpfiles makes at boot and on each switch.
+fontsEtc=$root/etc/artcraft-nix/fonts
+fontsLink=$root/usr/local/share/fonts/artcraft-nix
+if [ ! -e "$fontsEtc" ] && [ ! -L "$fontsEtc" ]; then
+  if [ "$nixos" = 1 ]; then
+    note "no font folder from the module: those apps see only the fonts in /usr/share/fonts, /usr/local/share/fonts and your home's font folders, not fonts.packages"
+  fi
+elif [ ! -d "$fontsEtc" ]; then
+  problem "/etc/artcraft-nix/fonts isn't a folder that can be read" \
+    "rebuild the system (nixos-rebuild switch)"
+elif [ ! -L "$fontsLink" ]; then
+  if [ -e "$fontsLink" ]; then
+    problem "/usr/local/share/fonts/artcraft-nix is there, but isn't the module's link" \
+      "move it away, then run: sudo systemd-tmpfiles --create (or reboot)"
+  else
+    problem "/usr/local/share/fonts/artcraft-nix is missing: those apps don't see the system's fonts" \
+      "run: sudo systemd-tmpfiles --create (or reboot)"
+  fi
+elif [ "$(readlink "$fontsLink")" != /etc/artcraft-nix/fonts ]; then
+  problem "/usr/local/share/fonts/artcraft-nix points to $(readlink "$fontsLink"), not /etc/artcraft-nix/fonts" \
+    "remove it, then run: sudo systemd-tmpfiles --create (or reboot)"
+else
+  ok "/usr/local/share/fonts/artcraft-nix links the module's font folder"
+fi
+
 section "Studio's analytics block (hostFileBlockAnalytics)"
 hosts=$root/etc/hosts
 # Whether this machine asked for the block: the module's option writes this

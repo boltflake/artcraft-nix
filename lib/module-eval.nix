@@ -2,7 +2,9 @@
 # stable's, onStable): defaults, apps, excludeApps, the companions,
 # nixpkgs = "stable", unavailable packages, a typo in apps (which must fail),
 # and analytics-hosts (hostFileBlockAnalytics, read from the evaluated
-# config.networking.hosts). Every case is decided at evaluation; the
+# config.networking.hosts), and fonts (programs.artcraft.fonts: what goes
+# in fonts.packages, the warning, and the font folder's /etc entry and
+# tmpfiles rules). Every case is decided at evaluation; the
 # derivation lists them and fails on any that don't hold.
 {
   lib,
@@ -78,6 +80,24 @@ let
   expectInstalled = ns: sorted (ns ++ [ "artcraft-nix" ]);
 
   hostsOf = config: config.networking.hosts;
+
+  # The font package names in fonts.packages, and the font folder.
+  fontNames = config: sorted (map lib.getName config.fonts.packages);
+  plainFonts = fontNames (evalPlain { });
+  ourFonts = config: lib.subtractLists plainFonts (fontNames config);
+  folderOf = config: config.environment.etc."artcraft-nix/fonts".source or null;
+  fontRules =
+    config: builtins.filter (r: lib.hasInfix "/usr/local/share/fonts" r) config.systemd.tmpfiles.rules;
+  fontWarnings =
+    config: builtins.filter (w: lib.hasPrefix "programs.artcraft.fonts:" w) config.warnings;
+  unfreeFonts = [
+    "corefonts"
+    "microsoft-aptos-fonts"
+    "vista-fonts"
+  ];
+  allowUnfree = {
+    nixpkgs.config.allowUnfree = true;
+  };
   fails = v: !(builtins.tryEval (builtins.deepSeq v v)).success;
 
   # The gate with real markers (pins merged by lib/versions.nix): a desktop
@@ -207,6 +227,139 @@ let
             "artcraft-studio"
             "figcraft-server"
           ];
+
+    # fonts
+    "fonts: by default the free groups, no unfree font and no warning (without allowUnfree)" =
+      let
+        c = on { programs.artcraft.enable = true; };
+      in
+      lib.all (n: builtins.elem n (ourFonts c)) [
+        "carlito"
+        "caladea"
+        "liberation-fonts"
+        "lato"
+        "playfair-display"
+        "artcraft-nix-fonts"
+      ]
+      && !lib.any (n: builtins.elem n (ourFonts c)) unfreeFonts
+      && fontWarnings c == [ ];
+    "fonts: with allowUnfree, the Office fonts too" =
+      let
+        c = on (lib.recursiveUpdate allowUnfree { programs.artcraft.enable = true; });
+      in
+      lib.all (n: builtins.elem n (ourFonts c)) (unfreeFonts ++ [ "carlito" ]) && fontWarnings c == [ ];
+    "fonts: include takes groups and entries, exclude removes them" =
+      ourFonts (on {
+        programs.artcraft = {
+          enable = true;
+          fonts.include = [
+            "metric"
+            "inter"
+          ];
+          fonts.exclude = [ "liberation" ];
+        };
+      }) == sorted [
+        "artcraft-nix-fonts"
+        "caladea"
+        "carlito"
+        "liberation-sans-narrow"
+      ];
+    "fonts: exclude takes a group from the default" =
+      let
+        c = on (
+          lib.recursiveUpdate allowUnfree {
+            programs.artcraft.enable = true;
+            programs.artcraft.fonts.exclude = [
+              "office"
+              "lookalikes"
+              "defaults"
+            ];
+          }
+        );
+      in
+      ourFonts c == sorted [
+        "caladea"
+        "carlito"
+        "liberation-fonts"
+        "liberation-sans-narrow"
+      ];
+    "fonts: include = [ ] installs none, and the folder stays" =
+      let
+        c = on {
+          programs.artcraft.enable = true;
+          programs.artcraft.fonts.include = [ ];
+        };
+      in
+      ourFonts c == [ ] && folderOf c != null;
+    "fonts: an unfree font in include, unfree = false: left out, with a warning" =
+      let
+        c = on {
+          programs.artcraft.enable = true;
+          programs.artcraft.fonts.include = [
+            "aptos"
+            "carlito"
+          ];
+        };
+      in
+      ourFonts c == [ "carlito" ]
+      && lib.any (w: lib.hasInfix "aptos aren't installed" w) (fontWarnings c);
+    "fonts: unfree = true without allowUnfree fails evaluation (nixpkgs' own error)" = fails (
+      map (p: p.drvPath)
+        (on {
+          programs.artcraft.enable = true;
+          programs.artcraft.fonts.unfree = true;
+        }).fonts.packages
+    );
+    "fonts: a typo in include fails evaluation" =
+      fails
+        (on {
+          programs.artcraft.enable = true;
+          programs.artcraft.fonts.include = [ "carlit" ];
+        }).fonts.packages;
+    "fonts.enable = false, or enable = false: no fonts and no folder" =
+      lib.all
+        (c: fontNames c == plainFonts && folderOf c == null && fontRules c == [ ] && fontWarnings c == [ ])
+        [
+          (on {
+            programs.artcraft.enable = true;
+            programs.artcraft.fonts.enable = false;
+          })
+          (on { programs.artcraft.fonts.include = [ "aptos" ]; })
+        ];
+    "fonts.folder: all (the default) links every font in fonts.packages" =
+      let
+        c = on { programs.artcraft.enable = true; };
+      in
+      lib.hasSuffix "-artcraft-nix-font-folder-all" (toString (folderOf c))
+      &&
+        fontRules c == [
+          "d /usr/local/share/fonts - - - - -"
+          "L /usr/local/share/fonts/artcraft-nix - - - - /etc/artcraft-nix/fonts"
+        ];
+    "fonts.folder: all takes a plain path in fonts.packages too" =
+      let
+        c = on {
+          programs.artcraft.enable = true;
+          fonts.packages = [ "${pkgs.caladea}" ];
+        };
+      in
+      !fails (toString (folderOf c));
+    "fonts.folder: artcraft links only the module's fonts; none, no folder" =
+      let
+        ours' = on {
+          programs.artcraft.enable = true;
+          programs.artcraft.fonts.folder = "artcraft";
+        };
+        none = on {
+          programs.artcraft.enable = true;
+          programs.artcraft.fonts.folder = "none";
+        };
+      in
+      lib.hasSuffix "-artcraft-nix-font-folder-artcraft" (toString (folderOf ours'))
+      && builtins.length (fontRules ours') == 2
+      && folderOf none == null
+      && fontRules none == [ ]
+      && ourFonts none == ourFonts ours';
 
     # analytics-hosts
     "analytics-hosts: on adds exactly the blocked names at 0.0.0.0 and ::" =

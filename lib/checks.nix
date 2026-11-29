@@ -1142,6 +1142,10 @@ let
   # confused one (scripts in tests/doctor/).
   doctor-scenarios = pkgs.callPackage ./doctor-scenarios.nix { inherit (packages) doctor; };
 
+  # Each lib/fonts.nix entry has the families it says, and the default set
+  # no face twice (the free groups; ci.fontsUnfree checks the unfree one).
+  font-catalogue = pkgs.callPackage ./font-catalogue.nix { };
+
   # The status page, built offline from fixtures.
   status-page = runCommand "status-page" { nativeBuildInputs = [ nodejs_26 ]; } ''
     cp -r ${sources}/. . && chmod -R u+w .
@@ -1171,6 +1175,7 @@ in
     typecheck
     pins
     doctor-scenarios
+    font-catalogue
     status-page
     smoke-failure-artifacts
     unavailable-message

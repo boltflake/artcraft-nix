@@ -199,6 +199,23 @@ the declared files), `<app>-libs` (every `dlopen` library resolves),
   outputs), never in a wrapper's `LD_LIBRARY_PATH`.
 - No guard lists: the Craft Apps have no self-install commands.
 
+### The font catalogue
+
+`lib/fonts.nix` lists the fonts `programs.artcraft.fonts` installs: each
+entry's group, package, the files kept (`keep`, when nixpkgs ships the
+same faces in several formats) and the families it must provide. An entry
+belongs in the default groups only when an app names the family (a font
+list, a default document, a theme, a substitution table); fallbacks the
+apps embed go in `extras`. `font-catalogue` (the default suite, and each
+NixOS-stable suite) builds the free groups and holds each entry to its
+families with `fc-scan`, and the set to no face twice; `ci.fontsUnfree`
+does the same for `office` in branch CI only, so no update run waits on
+sourceforge or Microsoft. A nixpkgs bump that moves a font's files fails
+there (or at a user's rebuild, "no file matches"): fix the entry's `keep`.
+`ci.vmTests.fonts` (branch CI, KVM) shows WordCraft finding a font through
+`/usr/local/share/fonts/artcraft-nix`. The README's table has each entry's
+size: measure with `nix path-info -S` when an entry changes.
+
 ### Inputs and evidence
 
 A candidate's inputs have a kind (`scripts/ci/candidate.ts` `KINDS`):
