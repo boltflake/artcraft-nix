@@ -1,34 +1,34 @@
 {
   "repo": "gridcraft",
-  "version": "0.19.1",
-  "tag": "v0.19.1",
-  "releaseId": 442141790,
+  "version": "0.20.0",
+  "tag": "v0.20.0",
+  "releaseId": 462066802,
   "manifest": {
-    "assetId": 737372922,
-    "digest": "sha256:c932e2d2df29a2b182e90b373ef25dd70436ffe22d0b39ebb432fc3fbb565ff6"
+    "assetId": 807071339,
+    "digest": "sha256:017833650115185c1327b174651a4d1e706a2b73287b3259fe9c366d993423c0"
   },
   "signature": {
-    "assetId": 737372921,
-    "digest": "sha256:39c9e25bd35ff4a95b4ec35e947c6d1f9121465ed5b426d3f8f99c06c9310701"
+    "assetId": 807071340,
+    "digest": "sha256:f3aca9e12d33ac65f545b8e1770a7a59ac2873e2338a9a90565d62c87a9d3de1"
   },
   "packages": {
     "gridcraft": {
       "x86_64-linux": {
-        "url": "https://github.com/storytold/gridcraft/releases/download/v0.19.1/gridcraft-0.19.1-linux-x86_64.tar.gz",
-        "hash": "sha256-jZe7otW7AP1p7VUGSFLB/ZFN5A1ezVXKAcjfgbgolG0=",
-        "assetId": 737373349,
-        "digest": "sha256:8d97bba2d5bb00fd69ed55064852c1fd914de40d5ecd55ca01c8df81b828946d"
+        "url": "https://github.com/storytold/gridcraft/releases/download/v0.20.0/gridcraft-0.20.0-linux-x86_64.tar.gz",
+        "hash": "sha256-yZC7gRaNUDgqxRlLCcuT20zTeiHM1RfBkPVVf1cjMWU=",
+        "assetId": 807071735,
+        "digest": "sha256:c990bb81168d50382ac5194b09cb93db4cd37a21ccd517c190f5557f57233165"
       },
       "aarch64-linux": {
-        "url": "https://github.com/storytold/gridcraft/releases/download/v0.19.1/gridcraft-0.19.1-linux-aarch64.tar.gz",
-        "hash": "sha256-wFNzo2bm3e0yATgMuCs6ChN1aaGxItN8Gw7PAcvUa3U=",
-        "assetId": 737373096,
-        "digest": "sha256:c05373a366e6dded3201380cb82b3a0a137569a1b122d37c1b0ecf01cbd46b75"
+        "url": "https://github.com/storytold/gridcraft/releases/download/v0.20.0/gridcraft-0.20.0-linux-aarch64.tar.gz",
+        "hash": "sha256-NK/ajRFSIYXRPFTiyp1tfSjVS+XB4YlKuQ/ZKMNrz1M=",
+        "assetId": 807071536,
+        "digest": "sha256:34afda8d11522185d13c54e2ca9d6d7d28d54be5c1e1894ab90fd928c36bcf53"
       }
     }
   },
   "released": {
-    "at": "2026-11-12T00:06:29.000Z",
+    "at": "2026-11-29T04:23:55.000Z",
     "kind": "published"
   }
 }
