@@ -1,48 +1,48 @@
 {
   "repo": "pdfcraft",
-  "version": "0.22.0",
-  "tag": "v0.22.0",
-  "releaseId": 454932687,
+  "version": "0.23.0",
+  "tag": "v0.23.0",
+  "releaseId": 462839489,
   "manifest": {
-    "assetId": 781276478,
-    "digest": "sha256:f7f8088ba3e121c01fa809be202665ecb4c003f189c5cd3d4a553f8af98c7d67"
+    "assetId": 811247407,
+    "digest": "sha256:115010f599b4efbcbfc67f53dcd36969a33dcc15bf3ff0e634e522c406b0af9a"
   },
   "signature": {
-    "assetId": 781276477,
-    "digest": "sha256:b52596dc88cd115cf9688aad338e25fa5af032a471abab5b2a9626dc16915b69"
+    "assetId": 811247405,
+    "digest": "sha256:9cfc81f561ee3e3ea41753f88ec15d90086ecf074d98f654e97565abc4bcb340"
   },
   "packages": {
     "pdfcraft": {
       "x86_64-linux": {
-        "url": "https://github.com/storytold/pdfcraft/releases/download/v0.22.0/pdfcraft-0.22.0-linux-x86_64.tar.gz",
-        "hash": "sha256-qJk/nuluh6zOz5CvQib/YKhLnheHrp/Y+kj/4Tlrw14=",
-        "assetId": 781277080,
-        "digest": "sha256:a8993f9ee96e87accecf90af4226ff60a84b9e1787ae9fd8fa48ffe1396bc35e"
+        "url": "https://github.com/storytold/pdfcraft/releases/download/v0.23.0/pdfcraft-0.23.0-linux-x86_64.tar.gz",
+        "hash": "sha256-Tt49vJZct8elE5KoOM7wVR8XN7HYpLkY5tG72IN05Lw=",
+        "assetId": 811248126,
+        "digest": "sha256:4ede3dbc965cb7c7a51392a838cef0551f1737b1d8a4b918e6d1bbd88374e4bc"
       },
       "aarch64-linux": {
-        "url": "https://github.com/storytold/pdfcraft/releases/download/v0.22.0/pdfcraft-0.22.0-linux-aarch64.tar.gz",
-        "hash": "sha256-zhN3JlUBWOIsiHy49xAB47KdF0Gup0kuDw/0kFTi/gM=",
-        "assetId": 781276699,
-        "digest": "sha256:ce137726550158e22c887cb8f71001e3b29d1741aea7492e0f0ff49054e2fe03"
+        "url": "https://github.com/storytold/pdfcraft/releases/download/v0.23.0/pdfcraft-0.23.0-linux-aarch64.tar.gz",
+        "hash": "sha256-6LbEj+nSZR21qjF9cykgZ7TwXuxOImF3PoFOLKWTq+Y=",
+        "assetId": 811247690,
+        "digest": "sha256:e8b6c48fe9d2651db5aa317d73292067b4f05eec4e2261773e814e2ca593abe6"
       }
     },
     "pdfcraft-cli": {
       "x86_64-linux": {
-        "url": "https://github.com/storytold/pdfcraft/releases/download/v0.22.0/pdfcraft-cli-0.22.0-linux-x86_64.tar.gz",
-        "hash": "sha256-yUIGVPg5uft6hJI78Pzy+xPSqoR9ujnDBdkTjGlh/Ps=",
-        "assetId": 781277290,
-        "digest": "sha256:c9420654f839b9fb7a84923bf0fcf2fb13d2aa847dba39c305d9138c6961fcfb"
+        "url": "https://github.com/storytold/pdfcraft/releases/download/v0.23.0/pdfcraft-cli-0.23.0-linux-x86_64.tar.gz",
+        "hash": "sha256-m4H/P3EWKtA0b5QiguI3/fDHRBd8b2fVuEWRJEHKKaw=",
+        "assetId": 811248544,
+        "digest": "sha256:9b81ff3f71162ad0346f942282e237fdf0c744177c6f67d5b845912441ca29ac"
       },
       "aarch64-linux": {
-        "url": "https://github.com/storytold/pdfcraft/releases/download/v0.22.0/pdfcraft-cli-0.22.0-linux-aarch64.tar.gz",
-        "hash": "sha256-iLtNWgjREqVPsBcTwPr9L3Rq/YxeySwwvE01utY7+qQ=",
-        "assetId": 781277248,
-        "digest": "sha256:88bb4d5a08d112a54fb01713c0fafd2f746afd8c5ec92c30bc4d35bad63bfaa4"
+        "url": "https://github.com/storytold/pdfcraft/releases/download/v0.23.0/pdfcraft-cli-0.23.0-linux-aarch64.tar.gz",
+        "hash": "sha256-rGdNxTrXXEfgza6uDKsOBjIPMvjDnzpk9wnehkU+rx8=",
+        "assetId": 811248430,
+        "digest": "sha256:ac674dc53ad75c47e0cdaeae0cab0e06320f32f8c39f3a64f709de86453eaf1f"
       }
     }
   },
   "released": {
-    "at": "2026-11-23T03:45:29.000Z",
+    "at": "2026-11-30T09:17:23.000Z",
     "kind": "published"
   }
 }
