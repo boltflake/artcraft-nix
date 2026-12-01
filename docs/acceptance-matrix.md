@@ -193,7 +193,8 @@ equal to GitHub's digest.
 - **craft-anything:** its `--screenshot` strings are for programs it builds, not for itself: window smoke only.
 - **pdfcraft:** finds its OCR models at `<binary>/../share/pdfcraft/models`, so the programs stay in `bin/` (wrapProgram's `bin/.<name>-wrapped`).
 - **filmcraft:** the archive's top-level `install.sh` is left out. Hardware decoding through VA-API (`libva.so.2`, `libva-drm.so.2`) and NVIDIA's NVDEC/NVENC (from `/run/opengl-driver/lib`) when present.
-- **figcraft:** also `dlopen`s `libfontconfig.so.1`.
+- **figcraft:** also `dlopen`s `libfontconfig.so.1`. From 0.19.0 the archive also has the CLI's completions and manual pages (installed, as PhotoCraft's).
+- **vectorcraft:** from 0.25.1 the archive also has a thumbnailer, `share/thumbnailers/ai.storyteller.vectorcraft.thumbnailer` (installed, as DesignCraft's; its `TryExec` is checked against `bin/`).
 - **texturecraft, materialcraft:** WM class without the `ai.storyteller.` prefix (`texturecraft`, `materialcraft`). TextureCraft maps its window after about 6 s.
 - **effectcraft, soundcraft:** no bundled fonts (no OFL files).
 - **pdfcraft-cli:** a flat archive: the binary, licences (with the fonts' OFL files) and README.md (left out). From 0.22.0 it also has ATTRIBUTION.md and a `licenses/` folder of third-party licences, both installed with the licences. Real-command check: `text` and `render` on a fixture PDF.

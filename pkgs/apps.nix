@@ -89,6 +89,8 @@ in
     };
     vectorcraft = app "vectorcraft" {
       summary = "Draw and edit vector illustrations, SVG and PDF";
+      # File-manager thumbnails of its documents (since 0.25.1).
+      extraFiles = [ "share/thumbnailers/ai.storyteller.vectorcraft.thumbnailer" ];
     };
     filmcraft = app "filmcraft" {
       summary = "Edit video, color and sound";
@@ -130,6 +132,7 @@ in
     };
     figcraft = app "figcraft" {
       summary = "Design and prototype user interfaces";
+      extraFiles = completions "figcraft";
       dlopen = [ "fontconfig" ];
     };
     texturecraft = app "texturecraft" {
