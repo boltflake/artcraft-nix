@@ -234,6 +234,33 @@ elif [ "$(readlink "$fontsLink")" != /etc/artcraft-nix/fonts ]; then
 else
   ok "/usr/local/share/fonts/artcraft-nix links the module's font folder"
 fi
+roleEtc=$root/etc/artcraft-nix/role-fonts
+if [ -d "$roleEtc" ]; then
+  for rdir in "$roleEtc"/*; do
+    [ -e "$rdir" ] || [ -L "$rdir" ] || continue
+    rname=$(basename "$rdir")
+    rlink=$root/usr/local/share/fonts/$rname
+    if [ ! -d "$rdir" ]; then
+      problem "/etc/artcraft-nix/role-fonts/$rname isn't a folder that can be read" \
+        "rebuild the system (nixos-rebuild switch)"
+    elif [ ! -L "$rlink" ]; then
+      if [ -d "$rlink" ]; then
+        note "/usr/local/share/fonts/$rname is there, not the module's link (GridCraft uses what's in it)"
+      elif [ -e "$rlink" ]; then
+        problem "/usr/local/share/fonts/$rname is there, but isn't a folder or the module's link" \
+          "move it away, then run: sudo systemd-tmpfiles --create (or reboot)"
+      else
+        problem "/usr/local/share/fonts/$rname is missing: GridCraft's built-in role fonts won't load from it" \
+          "run: sudo systemd-tmpfiles --create (or reboot)"
+      fi
+    elif [ "$(readlink "$rlink")" != "/etc/artcraft-nix/role-fonts/$rname" ]; then
+      problem "/usr/local/share/fonts/$rname points to $(readlink "$rlink"), not /etc/artcraft-nix/role-fonts/$rname" \
+        "remove it, then run: sudo systemd-tmpfiles --create (or reboot)"
+    else
+      ok "/usr/local/share/fonts/$rname links the module's $rname role fonts"
+    fi
+  done
+fi
 
 section "Studio's analytics block (hostFileBlockAnalytics)"
 hosts=$root/etc/hosts

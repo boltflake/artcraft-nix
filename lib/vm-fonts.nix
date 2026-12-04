@@ -49,6 +49,7 @@ let
       };
       fonts.packages = [
         pkgs.comic-neue
+        pkgs.dejavu_fonts
         oddLayout
         (same "a" "ComicNeueAngular-BoldItalic.otf")
         (same "b" "ComicNeueAngular-Bold.otf")
@@ -77,6 +78,9 @@ pkgs.testers.runNixOSTest {
 
     with subtest("folder = all: the link, every font in fonts.packages, and WordCraft finds Caladea"):
         assert everyfont.succeed(f"readlink {link}").strip() == "/etc/artcraft-nix/fonts"
+        everyfont.succeed("test -f /usr/local/share/fonts/carlito/Carlito-Bold.ttf")
+        everyfont.succeed("test -f /usr/local/share/fonts/liberation/LiberationSans-Bold.ttf")
+        everyfont.succeed("test -f /usr/local/share/fonts/dejavu/DejaVuSans-Bold.ttf")
         everyfont.succeed(f"find -L {link}/ -name 'Caladea-Regular.ttf' | grep -q .")
         everyfont.succeed(f"find -L {link}/ -iname 'ComicNeue*' | grep -q .")
         everyfont.succeed(f"find -L {link}/ -name OddLayout.otf | grep -q .")
@@ -85,6 +89,9 @@ pkgs.testers.runNixOSTest {
         assert "Caladea" in fonts, fonts
 
     with subtest("folder = artcraft: only the module's fonts"):
+        ourfonts.succeed("test -f /usr/local/share/fonts/carlito/Carlito-Bold.ttf")
+        ourfonts.succeed("test -f /usr/local/share/fonts/liberation/LiberationSans-Bold.ttf")
+        ourfonts.fail("test -e /usr/local/share/fonts/dejavu")
         ourfonts.succeed(f"find -L {link}/ -name 'Caladea-Regular.ttf' | grep -q .")
         ourfonts.fail(f"find -L {link}/ -iname 'ComicNeue*' | grep -q .")
         fonts = drawn_with(ourfonts)
@@ -101,6 +108,8 @@ pkgs.testers.runNixOSTest {
     with subtest("folder = none: no folder, and WordCraft can't find Caladea (the control)"):
         nofolder.fail(f"test -e {link}")
         nofolder.fail("test -e /etc/artcraft-nix/fonts")
+        nofolder.fail("test -e /usr/local/share/fonts/carlito")
+        nofolder.fail("test -e /etc/artcraft-nix/role-fonts")
         fonts = drawn_with(nofolder)
         assert "Caladea" not in fonts, fonts
   '';

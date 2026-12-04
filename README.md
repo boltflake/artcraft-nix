@@ -302,7 +302,7 @@ There's no NixOS service for it yet.
 | `fonts.include` | `null` | Install only these fonts, by entry or group. `null` is the groups `office`, `metric`, `lookalikes` and `defaults`. A name that isn't one fails evaluation. |
 | `fonts.exclude` | `[ ]` | Leave these entries or groups out. |
 | `fonts.unfree` | `allowUnfree` | Install the unfree fonts (Aptos, the core fonts, the Vista fonts). |
-| `fonts.folder` | `"all"` | What `/usr/local/share/fonts/artcraft-nix` holds: `"all"` of `fonts.packages`, only the `"artcraft"` fonts, or `"none"` (no folder). |
+| `fonts.folder` | `"all"` | What `/usr/local/share/fonts/artcraft-nix` (and GridCraft's flat role-font links) holds: `"all"` of `fonts.packages`, only the `"artcraft"` fonts, or `"none"` (no folder). |
 | `hostFileBlockAnalytics` | `false` | Block Studio's analytics loaders in `/etc/hosts`, for the whole machine. Read [the section](#studios-analytics-hostfileblockanalytics) first. |
 
 With `enable`, the module also sets `hardware.graphics.enable` (as a
@@ -412,7 +412,10 @@ aliases wouldn't help, since the apps match names themselves.
 FilmCraft, TextureCraft and AniCraft) don't read fontconfig, so on NixOS
 they can't see `fonts.packages`. They do look in `/usr/local/share/fonts`,
 so the module links `/usr/local/share/fonts/artcraft-nix` to the system's
-fonts, and you no
+fonts (plus flat `carlito`, `liberation` and `dejavu` links when those
+packages are in the folder's font set, so GridCraft's fixed-path role
+loader finds Carlito, Liberation and DejaVu with real bold and italic
+faces), and you no
 longer need copies of them in `~/.local/share/fonts`. `fonts.folder` picks
 what the link shows: `"all"` of `fonts.packages` (the default), only the
 `"artcraft"` fonts, or `"none"`. Nothing already in
@@ -699,8 +702,9 @@ The module installs `artcraft-nix doctor`; without it, run
   ICDs), or on another distribution whether you're running under nixGL;
 - whether a desktop portal answers on the session bus, or `zenity` is there,
   for file dialogs;
-- the module's font folder, `/usr/local/share/fonts/artcraft-nix`, which
-  some apps need to see the system's fonts ([Fonts](#fonts-programsartcraftfonts));
+- the module's font folder links under `/usr/local/share/fonts`
+  (`artcraft-nix` and role-font links), which some apps need to see the
+  system's fonts ([Fonts](#fonts-programsartcraftfonts));
 - Studio's analytics block in `/etc/hosts`, and proxies that bypass it.
 
 ```

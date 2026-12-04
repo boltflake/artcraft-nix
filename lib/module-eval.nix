@@ -326,15 +326,29 @@ let
           })
           (on { programs.artcraft.fonts.include = [ "aptos" ]; })
         ];
-    "fonts.folder: all (the default) links every font in fonts.packages" =
+    "fonts.folder: all (the default) links every font in fonts.packages and role font folders" =
       let
         c = on { programs.artcraft.enable = true; };
+        withDejavu = on {
+          programs.artcraft.enable = true;
+          fonts.packages = [ pkgs.dejavu_fonts ];
+        };
       in
       lib.hasSuffix "-artcraft-nix-font-folder-all" (toString (folderOf c))
       &&
         fontRules c == [
           "d /usr/local/share/fonts - - - - -"
           "L /usr/local/share/fonts/artcraft-nix - - - - /etc/artcraft-nix/fonts"
+          "L /usr/local/share/fonts/carlito - - - - /etc/artcraft-nix/role-fonts/carlito"
+          "L /usr/local/share/fonts/liberation - - - - /etc/artcraft-nix/role-fonts/liberation"
+        ]
+      &&
+        fontRules withDejavu == [
+          "d /usr/local/share/fonts - - - - -"
+          "L /usr/local/share/fonts/artcraft-nix - - - - /etc/artcraft-nix/fonts"
+          "L /usr/local/share/fonts/carlito - - - - /etc/artcraft-nix/role-fonts/carlito"
+          "L /usr/local/share/fonts/dejavu - - - - /etc/artcraft-nix/role-fonts/dejavu"
+          "L /usr/local/share/fonts/liberation - - - - /etc/artcraft-nix/role-fonts/liberation"
         ];
     "fonts.folder: all takes a plain path in fonts.packages too" =
       let
@@ -354,9 +368,26 @@ let
           programs.artcraft.enable = true;
           programs.artcraft.fonts.folder = "none";
         };
+        excluded = on {
+          programs.artcraft.enable = true;
+          programs.artcraft.fonts.folder = "artcraft";
+          programs.artcraft.fonts.exclude = [ "carlito" ];
+        };
       in
       lib.hasSuffix "-artcraft-nix-font-folder-artcraft" (toString (folderOf ours'))
-      && builtins.length (fontRules ours') == 2
+      &&
+        fontRules ours' == [
+          "d /usr/local/share/fonts - - - - -"
+          "L /usr/local/share/fonts/artcraft-nix - - - - /etc/artcraft-nix/fonts"
+          "L /usr/local/share/fonts/carlito - - - - /etc/artcraft-nix/role-fonts/carlito"
+          "L /usr/local/share/fonts/liberation - - - - /etc/artcraft-nix/role-fonts/liberation"
+        ]
+      &&
+        fontRules excluded == [
+          "d /usr/local/share/fonts - - - - -"
+          "L /usr/local/share/fonts/artcraft-nix - - - - /etc/artcraft-nix/fonts"
+          "L /usr/local/share/fonts/liberation - - - - /etc/artcraft-nix/role-fonts/liberation"
+        ]
       && folderOf none == null
       && fontRules none == [ ]
       && ourFonts none == ourFonts ours';
