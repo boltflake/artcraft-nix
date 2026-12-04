@@ -54,11 +54,29 @@ let
         path = p;
       }) packages
     );
-  folder =
+  folderPackages =
+    if cfg.fonts.folder == "all" then config.fonts.packages else fontSet.passthru.packages;
+  folder = folderOf (
     if cfg.fonts.folder == "all" then
-      folderOf "artcraft-nix-font-folder-all" config.fonts.packages
+      "artcraft-nix-font-folder-all"
     else
-      folderOf "artcraft-nix-font-folder-artcraft" fontSet.passthru.packages;
+      "artcraft-nix-font-folder-artcraft"
+  ) folderPackages;
+  # GridCraft's built-in role loader (ui, cell, cell-bold, serif, mono) checks
+  # fixed folders directly under /usr/local/share/fonts/ without recursing
+  # (storytold/gridcraft#1694). Expose flat symlinks for the role families
+  # present in the folder's font set, using the same non-clobbering tmpfiles
+  # `L` pattern as /usr/local/share/fonts/artcraft-nix.
+  roleFontDirs =
+    let
+      findPkg =
+        pname: lib.findFirst (p: lib.isDerivation p && lib.getName p == pname) null folderPackages;
+    in
+    lib.filterAttrs (_: p: p != null) {
+      carlito = findPkg "carlito";
+      liberation = findPkg "liberation-fonts";
+      dejavu = findPkg "dejavu-fonts";
+    };
 in
 {
   _file = ./module.nix;
@@ -159,10 +177,11 @@ in
         ];
         default = "all";
         description = ''
-          What `/usr/local/share/fonts/artcraft-nix` holds, for WordCraft,
-          GridCraft, DesignCraft, FilmCraft, TextureCraft and AniCraft,
-          which don't read fontconfig and so don't see `fonts.packages`
-          otherwise: `"all"` every font in
+          What `/usr/local/share/fonts/artcraft-nix` holds (plus flat
+          `carlito`, `liberation` and `dejavu` links for GridCraft's fixed-path
+          role loader when present), for WordCraft, GridCraft, DesignCraft,
+          FilmCraft, TextureCraft and AniCraft, which don't read fontconfig
+          and so don't see `fonts.packages` otherwise: `"all"` every font in
           `fonts.packages` (yours too), `"artcraft"` only the fonts this
           module installs, `"none"` no folder.
         '';
@@ -220,15 +239,23 @@ in
           );
         }
         (lib.mkIf (cfg.fonts.folder != "none") {
-          # The link never changes; /etc moves with each generation. Nothing
+          # The links never change; /etc moves with each generation. Nothing
           # already there is replaced (`L`, not `L+`, which would delete a
           # folder in its place), and an existing /usr/local/share/fonts
           # keeps its owner and mode (`-`); the doctor reports a conflict.
-          environment.etc."artcraft-nix/fonts".source = folder;
+          environment.etc = {
+            "artcraft-nix/fonts".source = folder;
+          }
+          // lib.mapAttrs' (
+            n: p: lib.nameValuePair "artcraft-nix/role-fonts/${n}" { source = "${p}/share/fonts/truetype"; }
+          ) roleFontDirs;
           systemd.tmpfiles.rules = [
             "d /usr/local/share/fonts - - - - -"
             "L /usr/local/share/fonts/artcraft-nix - - - - /etc/artcraft-nix/fonts"
-          ];
+          ]
+          ++ map (n: "L /usr/local/share/fonts/${n} - - - - /etc/artcraft-nix/role-fonts/${n}") (
+            builtins.attrNames roleFontDirs
+          );
         })
       ]
     ))

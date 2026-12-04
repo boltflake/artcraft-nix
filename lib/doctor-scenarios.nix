@@ -155,6 +155,32 @@ runCommand "doctor-scenarios" { } ''
   mkdir $w/root/usr/local/share/fonts/artcraft-nix
   run fonts-folder-in-place 1
   has "is there, but isn't the module's link"
+  # Role font links (/etc/artcraft-nix/role-fonts/<name> -> /usr/local/share/fonts/<name>).
+  reset
+  mkdir -p $w/root/etc/artcraft-nix/fonts $w/root/etc/artcraft-nix/role-fonts/carlito $w/root/usr/local/share/fonts
+  ln -s /etc/artcraft-nix/fonts $w/root/usr/local/share/fonts/artcraft-nix
+  ln -s /etc/artcraft-nix/role-fonts/carlito $w/root/usr/local/share/fonts/carlito
+  run role-fonts-linked 0
+  has "ok: /usr/local/share/fonts/carlito links the module's carlito role fonts"
+  rm $w/root/usr/local/share/fonts/carlito
+  run role-fonts-missing 1
+  has "/usr/local/share/fonts/carlito is missing"
+  ln -s /somewhere/else $w/root/usr/local/share/fonts/carlito
+  run role-fonts-elsewhere 1
+  has "points to /somewhere/else, not /etc/artcraft-nix/role-fonts/carlito"
+  rm $w/root/usr/local/share/fonts/carlito
+  mkdir $w/root/usr/local/share/fonts/carlito
+  run role-fonts-folder-in-place 0
+  has "note: /usr/local/share/fonts/carlito is there, not the module's link"
+  rmdir $w/root/usr/local/share/fonts/carlito
+  touch $w/root/usr/local/share/fonts/carlito
+  run role-fonts-file-in-place 1
+  has "PROBLEM: /usr/local/share/fonts/carlito is there, but isn't a folder or the module's link"
+  rm -rf $w/root/etc/artcraft-nix/role-fonts/carlito $w/root/usr/local/share/fonts/carlito
+  ln -s /nowhere $w/root/etc/artcraft-nix/role-fonts/carlito
+  ln -s /etc/artcraft-nix/role-fonts/carlito $w/root/usr/local/share/fonts/carlito
+  run role-fonts-dangling-etc 1
+  has "/etc/artcraft-nix/role-fonts/carlito isn't a folder that can be read"
   # Not NixOS: no note about the module.
   reset
   rm $w/root/etc/NIXOS
