@@ -137,10 +137,7 @@ in
     };
     texturecraft = app "texturecraft" {
       summary = "Paint PBR textures directly on 3D meshes";
-      smoke = {
-        kind = "window";
-        wmClass = "texturecraft";
-      };
+      extraFiles = completions "texturecraft";
     };
     materialcraft = app "materialcraft" {
       summary = "Design procedural PBR materials with node graphs";
