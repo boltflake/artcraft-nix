@@ -1,34 +1,34 @@
 {
   "repo": "wordcraft",
-  "version": "0.20.2",
-  "tag": "v0.20.2",
-  "releaseId": 471755519,
+  "version": "0.21.0",
+  "tag": "v0.21.0",
+  "releaseId": 475302892,
   "manifest": {
-    "assetId": 843609167,
-    "digest": "sha256:501f2394772ca18b7a67e9e342505e8b87a9774eb6734cc8701072f7b2393ad4"
+    "assetId": 855700443,
+    "digest": "sha256:ee6056c4513e79edb355463f8f205dadf7d177283b1d2b9143c9b828c6311d14"
   },
   "signature": {
-    "assetId": 843609173,
-    "digest": "sha256:ce1751976da3180ddf8f3f44d1e7d079ccf4bfa6aa332511afab736eb07fd828"
+    "assetId": 855700445,
+    "digest": "sha256:ca536f577fb1a2c8735995bda345ba091482eca531535859dee4139b7c0b99f5"
   },
   "packages": {
     "wordcraft": {
       "x86_64-linux": {
-        "url": "https://github.com/storytold/wordcraft/releases/download/v0.20.2/wordcraft-0.20.2-linux-x86_64.tar.gz",
-        "hash": "sha256-kAUsM7GL7fu7HHZ7GiqWIb4hCu+hOATyyliVkbZZM5o=",
-        "assetId": 843610538,
-        "digest": "sha256:90052c33b18bedfbbb1c767b1a2a9621be210aefa13804f2ca589591b659339a"
+        "url": "https://github.com/storytold/wordcraft/releases/download/v0.21.0/wordcraft-0.21.0-linux-x86_64.tar.gz",
+        "hash": "sha256-wlKKkqGO7Te9GUOTI8+G+2fQUIi1ye+SWlEFwum13ec=",
+        "assetId": 855702446,
+        "digest": "sha256:c2528a92a18eed37bd19439323cf86fb67d05088b5c9ef925a5105c2e9b5dde7"
       },
       "aarch64-linux": {
-        "url": "https://github.com/storytold/wordcraft/releases/download/v0.20.2/wordcraft-0.20.2-linux-aarch64.tar.gz",
-        "hash": "sha256-zA4wRXbPxdp2q/aQc2QB8abYntzKAV/HBppKlaOCKBs=",
-        "assetId": 843609756,
-        "digest": "sha256:cc0e304576cfc5da76abf690736401f1a6d89edcca015fc7069a4a95a382281b"
+        "url": "https://github.com/storytold/wordcraft/releases/download/v0.21.0/wordcraft-0.21.0-linux-aarch64.tar.gz",
+        "hash": "sha256-zMX+ewtwXBPderE28WpiaJ9Yp6u9hfP5jalzVIizsL4=",
+        "assetId": 855701228,
+        "digest": "sha256:ccc5fe7b0b705c13dd7ab136f16a62689f58a7abbd85f3f98da9735488b3b0be"
       }
     }
   },
   "released": {
-    "at": "2026-12-07T03:43:15.000Z",
+    "at": "2026-12-09T14:37:43.000Z",
     "kind": "published"
   }
 }
