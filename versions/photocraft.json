@@ -1,34 +1,34 @@
 {
   "repo": "photocraft",
-  "version": "0.24.3",
-  "tag": "v0.24.3",
-  "releaseId": 472611639,
+  "version": "0.24.4",
+  "tag": "v0.24.4",
+  "releaseId": 474504848,
   "manifest": {
-    "assetId": 846501528,
-    "digest": "sha256:89f5f2f3a4d622016ba29e26d2574b026f9d080fb8ed28d9e8ebddd7519b1cb8"
+    "assetId": 852928973,
+    "digest": "sha256:f526843bc8c2b33540385b383f87cbef9d85c208b80b6fe0c32eaabb7d53b5ea"
   },
   "signature": {
-    "assetId": 846501526,
-    "digest": "sha256:7c24de87448d48b5531488e418e2a92a3b29a61bc3f263b33e7da216cad5081a"
+    "assetId": 852928977,
+    "digest": "sha256:0932667c420cfeaab91b9827ca68e9068f23ab6edafbf79d38459296804d137e"
   },
   "packages": {
     "photocraft": {
       "x86_64-linux": {
-        "url": "https://github.com/storytold/photocraft/releases/download/v0.24.3/photocraft-0.24.3-linux-x86_64.tar.gz",
-        "hash": "sha256-uDRL18e5j9s841iulzs5q9Mdp+lECJRqYi5ynDsqblc=",
-        "assetId": 846503855,
-        "digest": "sha256:b8344bd7c7b98fdb3ce358ae973b39abd31da7e94408946a622e729c3b2a6e57"
+        "url": "https://github.com/storytold/photocraft/releases/download/v0.24.4/photocraft-0.24.4-linux-x86_64.tar.gz",
+        "hash": "sha256-/MrB2ksEp+hRsgWo2rPAt+X/htvqLZqU82H+7biMWXM=",
+        "assetId": 852930657,
+        "digest": "sha256:fccac1da4b04a7e851b205a8dab3c0b7e5ff86dbea2d9a94f361feedb88c5973"
       },
       "aarch64-linux": {
-        "url": "https://github.com/storytold/photocraft/releases/download/v0.24.3/photocraft-0.24.3-linux-aarch64.tar.gz",
-        "hash": "sha256-FRDW0RVRT4xDqTUnbQRVjprBCcQrA6gPMoJJljMbk+o=",
-        "assetId": 846502039,
-        "digest": "sha256:1510d6d115514f8c43a935276d04558e9ac109c42b03a80f32824996331b93ea"
+        "url": "https://github.com/storytold/photocraft/releases/download/v0.24.4/photocraft-0.24.4-linux-aarch64.tar.gz",
+        "hash": "sha256-htK77ervmt86yRRZuvKgCLP+DIKknDdu9rjWWoN9zcs=",
+        "assetId": 852929648,
+        "digest": "sha256:86d2bbedeaef9adf3ac91459baf2a008b3fe0c82a49c376ef6b8d65a837dcdcb"
       }
     }
   },
   "released": {
-    "at": "2026-12-07T17:09:48.000Z",
+    "at": "2026-12-09T00:24:16.000Z",
     "kind": "published"
   }
 }
