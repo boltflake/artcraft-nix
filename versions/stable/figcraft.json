@@ -1,48 +1,48 @@
 {
   "repo": "figcraft",
-  "version": "0.20.0",
-  "tag": "v0.20.0",
-  "releaseId": 471256138,
+  "version": "0.21.0",
+  "tag": "v0.21.0",
+  "releaseId": 484432519,
   "manifest": {
-    "assetId": 841255567,
-    "digest": "sha256:1a27e65a1329ffd9fbad0b614a75d820091fa24cc851cd474d262768a273a38c"
+    "assetId": 890283973,
+    "digest": "sha256:a3f9d8629de266c8108a67d821d41712b1fefa36ddbeaf7e97fcfbf55379bc4c"
   },
   "signature": {
-    "assetId": 841255557,
-    "digest": "sha256:56bcd01f0d1c2e8eeeec8e9fc5a90818d31ad252b27d064f09c47c59d8f57ea7"
+    "assetId": 890283967,
+    "digest": "sha256:a3e760ea7ffcf943aa6bf8e482cc6cff92bda6e8fc6c5d73f5b126b3a96e60d3"
   },
   "packages": {
     "figcraft": {
       "x86_64-linux": {
-        "url": "https://github.com/storytold/figcraft/releases/download/v0.20.0/figcraft-0.20.0-linux-x86_64.tar.gz",
-        "hash": "sha256-+UrJTUQV7VPYgHIH2cxFBhYv7H3VeAnEoZkERX8q+CY=",
-        "assetId": 841256696,
-        "digest": "sha256:f94ac94d4415ed53d8807207d9cc4506162fec7dd57809c4a19904457f2af826"
+        "url": "https://github.com/storytold/figcraft/releases/download/v0.21.0/figcraft-0.21.0-linux-x86_64.tar.gz",
+        "hash": "sha256-ie/h7jz90duZr+MZQoBFBBUJod7B5krdzdPgZmLlZ7c=",
+        "assetId": 890285718,
+        "digest": "sha256:89efe1ee3cfdd1db99afe319428045041509a1dec1e64addcdd3e06662e567b7"
       },
       "aarch64-linux": {
-        "url": "https://github.com/storytold/figcraft/releases/download/v0.20.0/figcraft-0.20.0-linux-aarch64.tar.gz",
-        "hash": "sha256-wU2gKCK0mXdv5vfaI6LJCMpgN2IthvN+TiWj4xbWePo=",
-        "assetId": 841256035,
-        "digest": "sha256:c14da02822b499776fe6f7da23a2c908ca6037622d86f37e4e25a3e316d678fa"
+        "url": "https://github.com/storytold/figcraft/releases/download/v0.21.0/figcraft-0.21.0-linux-aarch64.tar.gz",
+        "hash": "sha256-8omqecByCyl5pUqouIhv4ae4YBfD060IbBbGpspfzXU=",
+        "assetId": 890284846,
+        "digest": "sha256:f289aa79c0720b2979a54aa8b8886fe1a7b86017c3d3ad086c16c6a6ca5fcd75"
       }
     },
     "figcraft-server": {
       "x86_64-linux": {
-        "url": "https://github.com/storytold/figcraft/releases/download/v0.20.0/figcraft-server-0.20.0-linux-x86_64.tar.gz",
-        "hash": "sha256-Sa5W89Znpnur/7UC68fEnDMi8TWhSRoiuzi5jOT1MA0=",
-        "assetId": 841257264,
-        "digest": "sha256:49ae56f3d667a67babffb502ebc7c49c3322f135a1491a22bb38b98ce4f5300d"
+        "url": "https://github.com/storytold/figcraft/releases/download/v0.21.0/figcraft-server-0.21.0-linux-x86_64.tar.gz",
+        "hash": "sha256-0jChMXK+l/ULvI+TJPgbWgFixq1SufGNNb4FKg62FGk=",
+        "assetId": 890286780,
+        "digest": "sha256:d230a13172be97f50bbc8f9324f81b5a0162c6ad52b9f18d35be052a0eb61469"
       },
       "aarch64-linux": {
-        "url": "https://github.com/storytold/figcraft/releases/download/v0.20.0/figcraft-server-0.20.0-linux-aarch64.tar.gz",
-        "hash": "sha256-GIBASRGfHZFR0KbcmjGLY41VspWcT4FrYBExD2mF4Sk=",
-        "assetId": 841257150,
-        "digest": "sha256:18804049119f1d9151d0a6dc9a318b638d55b2959c4f816b6011310f6985e129"
+        "url": "https://github.com/storytold/figcraft/releases/download/v0.21.0/figcraft-server-0.21.0-linux-aarch64.tar.gz",
+        "hash": "sha256-kvMgJvlNbJSOuDER2S0VXZ0y15ZWjk019TK0gkhQArs=",
+        "assetId": 890286696,
+        "digest": "sha256:92f32026f94d6c948eb83111d92d155d9d32d796568e4d35f532b482485002bb"
       }
     }
   },
   "released": {
-    "at": "2026-12-06T15:13:54.000Z",
+    "at": "2026-12-16T13:18:18.000Z",
     "kind": "published"
   }
 }
