@@ -1,34 +1,34 @@
 {
   "repo": "texturecraft",
-  "version": "0.7.3",
-  "tag": "v0.7.3",
-  "releaseId": 476034907,
+  "version": "0.7.4",
+  "tag": "v0.7.4",
+  "releaseId": 481233171,
   "manifest": {
-    "assetId": 858059796,
-    "digest": "sha256:758431d1ac3dcb62f0d783059934f5d602a6559dc669ae511c3f6d22cb356cc8"
+    "assetId": 878558023,
+    "digest": "sha256:e70ced5151754a671ffa90a0c0027a177d6def3c11589113ab51db815dcce541"
   },
   "signature": {
-    "assetId": 858059795,
-    "digest": "sha256:5457bac43cdde98782e0652ffae182d429fa8557fea6663a314d116f1ce155f2"
+    "assetId": 878558027,
+    "digest": "sha256:8f0dd9ce38db377f69e7b6a9372cd463210e09c4ad8b7b14e973ebebf1ba3c84"
   },
   "packages": {
     "texturecraft": {
       "x86_64-linux": {
-        "url": "https://github.com/storytold/texturecraft/releases/download/v0.7.3/texturecraft-0.7.3-linux-x86_64.tar.gz",
-        "hash": "sha256-9g4K/theipqOrF2PiA8eB2LATqNnM8wr1l/yvqweLU4=",
-        "assetId": 858060700,
-        "digest": "sha256:f60e0afed85e8a9a8eac5d8f880f1e0762c04ea36733cc2bd65ff2beac1e2d4e"
+        "url": "https://github.com/storytold/texturecraft/releases/download/v0.7.4/texturecraft-0.7.4-linux-x86_64.tar.gz",
+        "hash": "sha256-enx7/bWs1DK/mO+AWblYcA5apfpoYKImrCkCEn9GwzI=",
+        "assetId": 878559340,
+        "digest": "sha256:7a7c7bfdb5acd432bf98ef8059b958700e5aa5fa6860a226ac2902127f46c332"
       },
       "aarch64-linux": {
-        "url": "https://github.com/storytold/texturecraft/releases/download/v0.7.3/texturecraft-0.7.3-linux-aarch64.tar.gz",
-        "hash": "sha256-99HvqIz5xRhqRsfvuDp9xuPJL9hON5JwX08OSsCfLkc=",
-        "assetId": 858060225,
-        "digest": "sha256:f7d1efa88cf9c5186a46c7efb83a7dc6e3c92fd84e3792705f4f0e4ac09f2e47"
+        "url": "https://github.com/storytold/texturecraft/releases/download/v0.7.4/texturecraft-0.7.4-linux-aarch64.tar.gz",
+        "hash": "sha256-fqjOKBNiE6uYcFCtiHnPDS9MvSohmIq4lCkojWEYXO8=",
+        "assetId": 878558703,
+        "digest": "sha256:7ea8ce28136213ab987050ad8879cf0d2f4cbd2a21988ab89429288d61185cef"
       }
     }
   },
   "released": {
-    "at": "2026-12-10T03:14:50.000Z",
+    "at": "2026-12-18T00:28:13.000Z",
     "kind": "published"
   }
 }
