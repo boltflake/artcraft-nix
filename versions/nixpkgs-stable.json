@@ -1,6 +1,6 @@
 {
   "name": "nixpkgs-stable",
   "channel": "nixos-26.11",
-  "rev": "d33083e70a19ddc785e800fe616d5458c4651efb",
-  "narHash": "sha256-L+QR2/Mrnz3s/osFfYnHwhWvRuLm4gRwi0CdcWtnN8Y="
+  "rev": "278fc0985ac9e8660f513971a9192699f0b63dd1",
+  "narHash": "sha256-UgwRsfGoNoMjKFOyAY/xWPsF2XcxUUAt54h///W4ceU="
 }
