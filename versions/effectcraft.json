@@ -1,34 +1,34 @@
 {
   "repo": "effectcraft",
-  "version": "0.26.0",
-  "tag": "v0.26.0",
-  "releaseId": 462219279,
+  "version": "0.27.0",
+  "tag": "v0.27.0",
+  "releaseId": 490086326,
   "manifest": {
-    "assetId": 807772525,
-    "digest": "sha256:4dde5f22e489c323842fb0833a13999d0c212e5ef9ec49f2aa9656d153fc95ce"
+    "assetId": 910989543,
+    "digest": "sha256:b65d787a51cfd7cda6473596c0df28a8999b2291339543867930916dffedba6b"
   },
   "signature": {
-    "assetId": 807772528,
-    "digest": "sha256:640b93da5d6afd2d925cfc50168899fe9d0e181567b9003acf7d3774e9e7b338"
+    "assetId": 910989544,
+    "digest": "sha256:1a202277c904b81e4d3bdfd2a11ee8da5caf1d0c3d1f2401e1564301ffcf63b9"
   },
   "packages": {
     "effectcraft": {
       "x86_64-linux": {
-        "url": "https://github.com/storytold/effectcraft/releases/download/v0.26.0/effectcraft-0.26.0-linux-x86_64.tar.gz",
-        "hash": "sha256-0XYDXv1auwqLVeOHUEqpz3HQC0+9Vi0g9o+t9v7HN1c=",
-        "assetId": 807773058,
-        "digest": "sha256:d176035efd5abb0a8b55e387504aa9cf71d00b4fbd562d20f68fadf6fec73757"
+        "url": "https://github.com/storytold/effectcraft/releases/download/v0.27.0/effectcraft-0.27.0-linux-x86_64.tar.gz",
+        "hash": "sha256-3JN0pwzBUaSgDO6i2/oOkBgcb6iddNERiQeUpiwMsoU=",
+        "assetId": 910990578,
+        "digest": "sha256:dc9374a70cc151a4a00ceea2dbfa0e90181c6fa89d74d111890794a62c0cb285"
       },
       "aarch64-linux": {
-        "url": "https://github.com/storytold/effectcraft/releases/download/v0.26.0/effectcraft-0.26.0-linux-aarch64.tar.gz",
-        "hash": "sha256-SpHPKKs5MXPl/uZdt9g7NcoL96wvqdEpQhdgPRKXP84=",
-        "assetId": 807772713,
-        "digest": "sha256:4a91cf28ab393173e5fee65db7d83b35ca0bf7ac2fa9d1294217603d12973fce"
+        "url": "https://github.com/storytold/effectcraft/releases/download/v0.27.0/effectcraft-0.27.0-linux-aarch64.tar.gz",
+        "hash": "sha256-aNkeIIIGgCINjUqQ29H31U++Oitzh+RXtKp7IrrsQtQ=",
+        "assetId": 910989991,
+        "digest": "sha256:68d91e20820680220d8d4a90dbd1f7d54fbe3a2b7387e457b4aa7b22baec42d4"
       }
     }
   },
   "released": {
-    "at": "2026-11-29T09:09:26.000Z",
+    "at": "2026-12-20T14:17:33.000Z",
     "kind": "published"
   }
 }
