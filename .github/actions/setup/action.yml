@@ -18,7 +18,7 @@ runs:
     # package here is a download, unpack and patch, and every smoke's own
     # deadlines are well under it.
     - if: inputs.nix == 'true'
-      uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       with:
         extra_nix_config: |
           timeout = 900
@@ -33,6 +33,6 @@ runs:
         echo "$node/bin" >> "$GITHUB_PATH"
     # The major version only: nixpkgs' nodejs_26 moves with each bump.
     - if: inputs.nix != 'true'
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: 26
