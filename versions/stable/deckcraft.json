@@ -1,34 +1,34 @@
 {
   "repo": "deckcraft",
-  "version": "0.20.0",
-  "tag": "v0.20.0",
-  "releaseId": 461853780,
+  "version": "0.21.0",
+  "tag": "v0.21.0",
+  "releaseId": 498089212,
   "manifest": {
-    "assetId": 805973733,
-    "digest": "sha256:c377199c7336842d156ab888788697809f43d147f9928f7faf6d6d1f9d42814e"
+    "assetId": 944722264,
+    "digest": "sha256:6e0088a2005db2dd2f00e949de6aa89651b433e1a4901b32e6e00ac934fe9788"
   },
   "signature": {
-    "assetId": 805973734,
-    "digest": "sha256:972b2e29deeeb6d4f8f57ea7037b0d548b4da73ade6209b800a56031a177d7b6"
+    "assetId": 944722270,
+    "digest": "sha256:5437aa822ade34245ae91ad38fb50572d0fd15d42fd7d8b62da72780c1de3718"
   },
   "packages": {
     "deckcraft": {
       "x86_64-linux": {
-        "url": "https://github.com/storytold/deckcraft/releases/download/v0.20.0/deckcraft-0.20.0-linux-x86_64.tar.gz",
-        "hash": "sha256-O6J2y5lLWYqiDfw9MqqjmgJd7qxZrquixVwSCwfZIMg=",
-        "assetId": 805974443,
-        "digest": "sha256:3ba276cb994b598aa20dfc3d32aaa39a025deeac59aeaba2c55c120b07d920c8"
+        "url": "https://github.com/storytold/deckcraft/releases/download/v0.21.0/deckcraft-0.21.0-linux-x86_64.tar.gz",
+        "hash": "sha256-0qFoeJLWFKoi5ye5uQ1FnOVj/CcJx6P0dGLPcOFkpl4=",
+        "assetId": 944724351,
+        "digest": "sha256:d2a1687892d614aa22e727b9b90d459ce563fc2709c7a3f47462cf70e164a65e"
       },
       "aarch64-linux": {
-        "url": "https://github.com/storytold/deckcraft/releases/download/v0.20.0/deckcraft-0.20.0-linux-aarch64.tar.gz",
-        "hash": "sha256-8KZslkkEhNmc3NHCB57jeFUeRRcfEuHlS+s7g4e4/qQ=",
-        "assetId": 805974054,
-        "digest": "sha256:f0a66c96490484d99cdcd1c2079ee378551e45171f12e1e54beb3b8387b8fea4"
+        "url": "https://github.com/storytold/deckcraft/releases/download/v0.21.0/deckcraft-0.21.0-linux-aarch64.tar.gz",
+        "hash": "sha256-PdI/nkShqi5Fl22BrX47LvPOGv9vemmE7hAdKt9mirU=",
+        "assetId": 944723269,
+        "digest": "sha256:3dd23f9e44a1aa2e45976d81ad7e3b2ef3ce1aff6f7a6984ee101d2adf668ab5"
       }
     }
   },
   "released": {
-    "at": "2026-11-28T20:55:59.000Z",
+    "at": "2026-12-26T05:49:07.000Z",
     "kind": "published"
   }
 }
