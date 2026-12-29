@@ -6,7 +6,10 @@
 // tarball in `default`), and the flake-wide checks and the companions in
 // `flake`. The exact layout is to be set from the first runs' timings.
 //
-// NixOS stable (stable.ts) runs as one part per group (stable, stable-next).
+// NixOS stable (stable.ts) runs as one job per group (stable, stable-next)
+// in the update runs. Branch CI runs both groups in each of two halves
+// instead, split by repository: while the snapshot equals the pins, the two
+// groups' checks are the same derivations, which one runner builds once.
 import { SOURCES } from "../../shared/sources.ts";
 
 export const TEST_PARTS = ["apps1", "apps2", "apps3", "studio", "flake", "default-build"] as const;
@@ -24,17 +27,39 @@ export const SIZE_MB: Record<string, number> = {
 /** The app parts, filled greedily by size (largest first, into the lightest
  * part), so each downloads about the same. Deterministic. */
 export function appParts(apps = SOURCES.filter((s) => s.repo !== "artcraft").map((s) => s.repo)): Map<string, TestPart> {
+  return spread(apps, APP_PARTS);
+}
+
+function spread<P extends string>(items: string[], parts: readonly P[], extra: Record<string, number> = {}): Map<string, P> {
   const known = Object.values(SIZE_MB).sort((a, b) => a - b);
   const median = known[Math.floor(known.length / 2)];
-  const weight = (a: string) => SIZE_MB[a] ?? median;
-  const load = new Map(APP_PARTS.map((p) => [p, 0]));
-  const out = new Map<string, TestPart>();
-  for (const a of [...apps].sort((x, y) => weight(y) - weight(x) || x.localeCompare(y))) {
-    const part = APP_PARTS.reduce((best, p) => (load.get(p)! < load.get(best)! ? p : best));
+  const weight = (a: string) => SIZE_MB[a] ?? extra[a] ?? median;
+  const load = new Map(parts.map((p) => [p, 0]));
+  const out = new Map<string, P>();
+  for (const a of [...items].sort((x, y) => weight(y) - weight(x) || x.localeCompare(y))) {
+    const part = parts.reduce((best, p) => (load.get(p)! < load.get(best)! ? p : best));
     out.set(a, part);
     load.set(part, load.get(part)! + weight(a));
   }
   return out;
+}
+
+export const STABLE_HALVES = ["half1", "half2"] as const;
+export type StableHalf = (typeof STABLE_HALVES)[number];
+/** What else a NixOS-stable half holds, weighed like an app by its time
+ * beside theirs: Studio, and the suite-wide checks (the module's, evaluated
+ * for each group, takes far longer to evaluate than all the apps'). */
+const SUITE_WIDE = "suite-wide";
+const STABLE_EXTRA = { artcraft: 49, [SUITE_WIDE]: 400 };
+
+/** The half of branch CI's NixOS-stable suites that runs a check (named
+ * without its group's prefix): a repository's checks together, the
+ * suite-wide ones together. Every check has one. */
+export function stableHalf(check: string, sources = SOURCES): StableHalf {
+  const halves = spread([...sources.map((s) => s.repo), SUITE_WIDE], STABLE_HALVES, STABLE_EXTRA);
+  const p = packageOf(check, sources.flatMap((s) => Object.keys(s.packages)));
+  const repo = p && sources.find((s) => Object.hasOwn(s.packages, p))!.repo;
+  return halves.get(repo ?? SUITE_WIDE)!;
 }
 
 /** The app a check belongs to ("<app>-<check>"), or null for a flake-wide
@@ -53,13 +78,13 @@ export function testPart(check: string, packages: string[], parts = appParts()):
   return "flake";
 }
 
-/** The part given on the command line (`--part=NAME`), checked; undefined
- * when none is given (the whole suite). */
-export function partArg<P extends string>(argv: string[], parts: readonly P[]): P | undefined {
-  const args = argv.filter((a) => a === "--part" || a.startsWith("--part="));
+/** The part given on the command line (`--part=NAME`, or another flag's),
+ * checked; undefined when none is given (the whole suite). */
+export function partArg<P extends string>(argv: string[], parts: readonly P[], flag = "--part"): P | undefined {
+  const args = argv.filter((a) => a === flag || a.startsWith(`${flag}=`));
   if (args.length === 0) return undefined;
-  if (args.length > 1) throw new Error("--part given more than once");
-  const part = args[0].slice("--part=".length) as P;
-  if (!parts.includes(part)) throw new Error(`--part must be one of ${parts.join(", ")}, not ${JSON.stringify(part)}`);
+  if (args.length > 1) throw new Error(`${flag} given more than once`);
+  const part = args[0].slice(flag.length + 1) as P;
+  if (!parts.includes(part)) throw new Error(`${flag} must be one of ${parts.join(", ")}, not ${JSON.stringify(part)}`);
   return part;
 }

@@ -170,7 +170,10 @@ seconds, for the status page's speed figures.
 `publishedAt` to `main` moving, counting only runs with nothing ahead of
 them, without runner queue time. Branch CI and update runs record a job
 sampler (`scripts/ci/sample.sh`) for the timings. If the target is missed,
-testing only what changed is worth revisiting.
+testing only what changed is worth revisiting. Branch CI runs NixOS stable in
+two halves by repository, each with both groups (`stable.ts --half`), because
+the groups' checks are the same derivations whenever the snapshot equals the
+pins; the update runs keep a job per group, which publish reads.
 
 ## Making changes
 

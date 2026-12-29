@@ -7,8 +7,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appParts, packageOf, testPart, TEST_PARTS } from "../scripts/lib/parts.ts";
-import { BRANCH_ONLY, inScope, PACKAGES, runSuite, type Nix } from "../scripts/ci/test.ts";
+import { appParts, packageOf, STABLE_HALVES, stableHalf, testPart, TEST_PARTS } from "../scripts/lib/parts.ts";
+import { BRANCH_ONLY, checksApply, drvInstallables, inScope, PACKAGES, runSuite, type Nix } from "../scripts/ci/test.ts";
 import { merge } from "../scripts/ci/merge-parts.ts";
 import { decide, load, outcome, plan, verdict } from "../scripts/ci/narrow.ts";
 import * as narrowMod from "../scripts/ci/narrow.ts";
@@ -17,7 +17,7 @@ import { apply, heldReleases, incompleteReason, metaOf, packagesFor, precedence 
 import { ALLOWED_ACTIONS } from "../scripts/ci/automerge.ts";
 import { hasMoved, MAX_ATTEMPTS, restart } from "../scripts/ci/moved.ts";
 import { assess } from "../scripts/ci/health.ts";
-import { regressions } from "../scripts/ci/stable.ts";
+import { inHalf, regressions, runGroups, type StableNix } from "../scripts/ci/stable.ts";
 import { SOURCES } from "../shared/sources.ts";
 import { Fake } from "./fake-gh.ts";
 
@@ -63,7 +63,7 @@ test("scoping: an input alone runs its repository's checks, the flake-wide ones 
 
 test("runSuite: a build cut short (a timeout) leaves what it didn't build incomplete, never failed", () => {
   const checks = Object.fromEntries(ALL_CHECKS.map((c) => [c, { out: `/o/${c}`, drv: `/d/${c}` }]));
-  const nix: Nix = { evaluate: () => checks, build: () => true, valid: () => false, forget: () => {} };
+  const nix: Nix = { names: () => Object.keys(checks), evaluate: () => checks, build: () => true, valid: () => false, forget: () => {} };
   const { result } = runSuite("candidate", "x86_64-linux", "default-build", nix);
   assert.deepEqual([result.complete, result.failed], [false, []]);
   assert.ok(result.incomplete.includes("default-build"));
@@ -75,8 +75,9 @@ test("runSuite: a check whose output didn't appear is built once more before it 
   let evaluations = 0;
   const checks = Object.fromEntries(ALL_CHECKS.map((c) => [c, { out: `/o/${c}`, drv: `/d/${c}` }]));
   const nix: Nix = {
+    names: () => Object.keys(checks),
     evaluate: (_s, rev) => { evaluations++; return rev !== undefined ? { ...checks, "photocraft-files": { out: "x", drv: "/other" } } : checks; },
-    build: (_s, names) => { built.push(names); for (const n of names) if (built.length > 1 || n !== "pdfcraft-smoke") valid.add(`/o/${n}`); },
+    build: (cs) => { const names = cs.map((c) => c.out.slice(3)); built.push(names); for (const n of names) if (built.length > 1 || n !== "pdfcraft-smoke") valid.add(`/o/${n}`); },
     valid: (p) => valid.has(p),
     forget: () => {},
   };
@@ -134,10 +135,10 @@ test("narrowing, from real results: main incomplete only on a check the marker's
   const valid = (p: string) => !p.includes("photocraft");
   for (const system of ["x86_64-linux", "aarch64-linux"]) {
     for (const part of TEST_PARTS) {
-      const nix: Nix = { evaluate: () => mainChecks, build: () => {}, valid, forget: () => {} };
+      const nix: Nix = { names: () => Object.keys(mainChecks), evaluate: () => mainChecks, build: () => {}, valid, forget: () => {} };
       writeFileSync(join(dir, `result-main-${system}-${part}.json`), JSON.stringify(runSuite("main", system, part, nix, "tree-main").result));
     }
-    const alone: Nix = { evaluate: () => markerChecks, build: () => {}, valid: () => true, forget: () => {} };
+    const alone: Nix = { names: () => Object.keys(markerChecks), evaluate: () => markerChecks, build: () => {}, valid: () => true, forget: () => {} };
     writeFileSync(join(dir, `result-photocraft-${system}.json`), JSON.stringify(runSuite("photocraft", system, undefined, alone, "tree-photocraft").result));
   }
   merge(dir, () => {});
@@ -147,7 +148,7 @@ test("narrowing, from real results: main incomplete only on a check the marker's
   // An input that runs its tree's every check (the nixpkgs bump) needs no
   // main at all.
   const all = mkdtempSync(join(tmpdir(), "all-"));
-  const every: Nix = { evaluate: () => markerChecks, build: () => {}, valid: () => true, forget: () => {} };
+  const every: Nix = { names: () => Object.keys(markerChecks), evaluate: () => markerChecks, build: () => {}, valid: () => true, forget: () => {} };
   for (const system of ["x86_64-linux", "aarch64-linux"]) {
     writeFileSync(join(all, `result-nixpkgs-${system}.json`), JSON.stringify(runSuite("nixpkgs", system, undefined, every, "tree-nixpkgs").result));
   }
@@ -552,6 +553,121 @@ test("NixOS stable in branch CI: only failures the branch introduces count; inco
   assert.deepEqual(regressions(r([], false), null), ["(incomplete)"]);
 });
 
+test("runSuite: a part evaluates and builds its own checks alone, and still lists every name", () => {
+  const checks = Object.fromEntries(ALL_CHECKS.map((c) => [c, { out: `/o/${c}`, drv: `/d/${c}` }]));
+  const asked: (string[] | undefined)[] = [];
+  const seen: string[] = [];
+  for (const part of TEST_PARTS) {
+    const nix: Nix = {
+      names: () => Object.keys(checks),
+      evaluate: (_s, _rev, only) => { asked.push(only); return Object.fromEntries(only!.flatMap((c) => [c, `${c}-run`]).filter((c) => checks[c]).map((c) => [c, checks[c]])); },
+      build: () => {}, valid: () => true, forget: () => {},
+    };
+    const { result } = runSuite("branch", "x86_64-linux", part, nix);
+    assert.deepEqual(asked.at(-1), result.checked);
+    assert.ok(result.checked.every((c) => testPart(c, PACKAGES) === part));
+    assert.equal(result.present!.length, ALL_CHECKS.filter((c) => !c.endsWith("-run")).length);
+    seen.push(...result.checked);
+  }
+  assert.deepEqual(seen.sort(), ALL_CHECKS.filter((c) => !c.endsWith("-run")).sort(), "the parts cover the suite, each check once");
+  assert.match(checksApply(["a-smoke"]), /\[ "a-smoke" "a-smoke-run" \]/);
+  assert.deepEqual(drvInstallables([{ out: "/o", drv: "/d" }, { out: "/o", drv: "/d" }]), ["/d^*"]);
+});
+
+test("stable halves: every check in exactly one, a repository's together, both with work", () => {
+  const names = ALL_CHECKS.filter((c) => !c.endsWith("-run"));
+  for (const [group, prefix] of [["stable", "stable-"], ["next", "stable-next-"]] as const) {
+    const halves = STABLE_HALVES.map((h) => inHalf(group, ALL_CHECKS.map((c) => prefix + c), h));
+    assert.ok(halves.every((h) => h.length > 10));
+    assert.deepEqual(halves.flat().sort(), names.map((c) => prefix + c).sort());
+  }
+  for (const s of SOURCES) assert.equal(new Set(Object.keys(s.packages).map((p) => stableHalf(`${p}-version`))).size, 1, s.repo);
+  assert.equal(stableHalf("module-eval"), stableHalf("font-catalogue"));
+});
+
+test("runGroups: both groups in one build, each with its own verdict; a failed smoke is rerun", () => {
+  // figcraft's next pin fails; the smoke left no output in stable.
+  const suite = (p: string, drv: string) => ({ [`${p}module-eval`]: { out: "/o/module", drv: "/d/module" }, [`${p}figcraft-version`]: { out: `/o/${drv}`, drv: `/d/${drv}` } });
+  const smoke = { "stable-figcraft-smoke": { out: "/o/smoke", drv: "/d/smoke" }, "stable-figcraft-smoke-run": { out: "/o/run", drv: "/d/run" } };
+  const groups = { stable: { ...suite("stable-", "old"), ...smoke }, next: suite("stable-next-", "new") };
+  const built: string[][] = [];
+  const run = (over: Partial<StableNix> = {}) => runGroups("/src", "branch", "x86_64-linux", ["stable", "next"], null, undefined, {
+    evaluate: () => groups, build: (cs) => { built.push(drvInstallables(cs)); return false; }, valid: (p) => p !== "/o/new", forget: () => {}, ...over });
+  const [stable, next] = run();
+  assert.deepEqual(built[0].filter((d) => d === "/d/module^*").length, 1, "shared: built once");
+  assert.deepEqual(built[1], ["/d/new^*"]);
+  assert.deepEqual([stable.complete, stable.failed], [true, []]);
+  assert.deepEqual([next.complete, next.failed], [true, ["stable-next-figcraft-version"]]);
+  const forgot: string[] = [];
+  const [failed] = run({ valid: (p) => p !== "/o/smoke", forget: (p) => forgot.push(p) });
+  assert.deepEqual([failed.complete, failed.failed, forgot], [true, ["stable-figcraft-smoke"], ["/o/run"]]);
+  const noRun = run({ valid: (p) => !["/o/smoke", "/o/run"].includes(p) });
+  assert.deepEqual(noRun.map((r) => [r.complete, r.failed]), [[false, []], [true, []]]);
+  assert.deepEqual(run({ build: () => true, valid: (p) => p !== "/o/new" }).map((r) => r.complete), [true, false], "cut short");
+  assert.deepEqual(run({ evaluate: () => null }).map((r) => r.complete), [false, false]);
+});
+
+test("runSuite: an update run evaluates the branch-only checks, without building or reporting them", () => {
+  const checks = Object.fromEntries(ALL_CHECKS.map((c) => [c, { out: `/o/${c}`, drv: `/d/${c}` }]));
+  let asked: string[] = [];
+  const built: string[] = [];
+  const nix: Nix = { names: () => Object.keys(checks), evaluate: (_s, _rev, only) => { asked = only!; return checks; }, build: (cs) => { built.push(...drvInstallables(cs)); }, valid: () => true, forget: () => {} };
+  const { result } = runSuite("candidate", "x86_64-linux", "flake", nix);
+  for (const c of BRANCH_ONLY) assert.ok(asked.includes(c) && !built.includes(`/d/${c}^*`) && !result.checked.includes(c), c);
+  assert.equal(runSuite("candidate", "x86_64-linux", "flake", { ...nix, evaluate: (_s, _rev, only) => (only!.includes("nix-lint") ? null : checks) }).result.complete, false);
+});
+
+test("runGroups: a half asks each group for its own names; one group's evaluation error leaves the other's verdict", () => {
+  const suites: any = {
+    stableChecks: Object.fromEntries(ALL_CHECKS.map((c) => [`stable-${c}`, { out: `/o/${c}`, drv: `/d/${c}` }])),
+    stableNextChecks: Object.fromEntries(ALL_CHECKS.map((c) => [`stable-next-${c}`, { out: `/n/${c}`, drv: `/e/${c}` }])),
+  };
+  // As Nix would: each group's attribute, with the names asked of it.
+  const evaluate = (broken: string | null) => (_src: string, _attr: string, apply?: string) => {
+    const parts = [...apply!.matchAll(/(stable|next) = \((.*?)\) ci\.(\w+);/g)];
+    assert.ok(parts.length > 0);
+    if (parts.some((p) => p[3] === broken)) return null;
+    return Object.fromEntries(parts.map(([, group, fn, attr]) => {
+      if (fn === "builtins.attrNames") return [group, Object.keys(suites[attr])];
+      const names = [...fn.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+      return [group, Object.fromEntries(names.filter((c) => suites[attr][c]).map((c) => [c, suites[attr][c]]))];
+    }));
+  };
+  for (const half of STABLE_HALVES) {
+    const old = ALL_CHECKS.find((c) => c.endsWith("-version") && stableHalf(c) === half)!;
+    const run = (broken: string | null) => {
+      const built = new Set<string>();
+      const rs = runGroups("/src", "branch", "x86_64-linux", ["stable", "next"], null, half, { evaluate: evaluate(broken),
+        build: (cs) => { for (const d of drvInstallables(cs)) built.add(d); return false; }, valid: (p) => p !== `/o/${old}`, forget: () => {} });
+      return { rs, built };
+    };
+    const mine = ALL_CHECKS.filter((c) => !c.endsWith("-run") && stableHalf(c) === half);
+    const whole = run(null);
+    assert.deepEqual([...whole.built].sort(), mine.flatMap((c) => [`/d/${c}^*`, `/e/${c}^*`]).sort());
+    assert.deepEqual(whole.rs.map((r) => [r.group, r.half, r.complete, r.failed]), [["stable", half, true, [`stable-${old}`]], ["next", half, true, []]]);
+    const { rs } = run("stableNextChecks");
+    assert.deepEqual(rs.map((r) => [r.group, r.complete, r.failed]), [["stable", true, [`stable-${old}`]], ["next", false, []]]);
+    // So a failure the parent shares isn't put on the branch.
+    assert.deepEqual(regressions(whole.rs[0], rs[0]), []);
+  }
+});
+
+test("branch CI: `tested` needs every other job, and reads every part and half the matrices run", () => {
+  const { jobs } = workflows().find(([f]) => f === "ci.yml")![1];
+  assert.deepEqual([...jobs.tested.needs].sort(), Object.keys(jobs).filter((j) => j !== "tested").sort());
+  assert.deepEqual(jobs.test.strategy.matrix.part, [...TEST_PARTS]);
+  assert.deepEqual(jobs.stable.strategy.matrix.half, [...STABLE_HALVES]);
+  const post = jobs.tested.steps.at(-1);
+  assert.ok(post.run.includes(`for part in ${TEST_PARTS.join(" ")};`) && post.run.includes(`for half in ${STABLE_HALVES.join(" ")};`));
+  for (const j of jobs.tested.needs) {
+    const name = Object.keys(post.env).find((k) => post.env[k] === `\${{ needs.${j}.result }}`);
+    assert.ok(name && post.run.includes(`[ "$${name}" = success ]`), j);
+  }
+  // The plan runs 20 jobs at once.
+  const count = (j: any) => Object.values(j.strategy?.matrix ?? {}).reduce((n: number, v: any) => n * v.length, 1);
+  assert.ok(Object.entries(jobs).filter(([j]) => !["one-commit", "tested"].includes(j)).reduce((n, [, j]) => n + count(j), 0) <= 20);
+});
+
 test("health: update-lag only from a repository read fresh and without error; none eligible is lag-ok", () => {
   const now = new Date("2026-11-22T12:00:00Z");
   const fresh = { read: "2026-11-22T11:59:00Z", error: null, eligible: { tag: "v1", version: "1.0.0", firstSeen: "2026-11-22T10:00:00Z" } };
@@ -600,7 +716,7 @@ test("contract: held.ts's file, as candidate.ts, update.ts and health.ts read it
 test("contract: test.ts's results through merge-parts.ts into narrow.ts", async () => {
   const dir = mkdtempSync(join(tmpdir(), "chain-"));
   const checks = Object.fromEntries(ALL_CHECKS.map((c) => [c, { out: `/o/${c}`, drv: `/d/${c}` }]));
-  const nix: Nix = { evaluate: () => checks, build: () => {}, valid: (p) => !p.endsWith("gridcraft-smoke"), forget: () => {} };
+  const nix: Nix = { names: () => Object.keys(checks), evaluate: () => checks, build: () => {}, valid: (p) => !p.endsWith("gridcraft-smoke"), forget: () => {} };
   for (const system of ["x86_64-linux", "aarch64-linux"]) {
     for (const part of TEST_PARTS) {
       const { result } = runSuite("candidate", system, part, nix, "tree-c");

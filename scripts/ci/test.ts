@@ -10,6 +10,8 @@
 // verdict coming from NixOS stable's group, run in a leg of its own). Within one run every other check's derivation should be the same
 // as in "main alone"; to be sure, the base commit's checks are evaluated too,
 // and any check whose derivation differs from main's is run as well.
+// Otherwise a part evaluates only the names of the others' checks: evaluating
+// them all takes longer than most parts' own.
 // nix-format and nix-lint run in branch CI only.
 //
 // Writes OUT_DIR/result-SET-SYSTEM[-PART].json: {set, system, part, tree,
@@ -32,6 +34,14 @@ export const PACKAGES = SOURCES.flatMap((s) => Object.keys(s.packages));
 
 export interface Check { out: string; drv: string }
 export const CHECKS_APPLY = "builtins.mapAttrs (_: c: { out = c.outPath; drv = c.drvPath; })";
+/** CHECKS_APPLY on the named checks alone, with their `-run` derivations; the
+ * others aren't evaluated. */
+export const checksApply = (names: string[]) =>
+  `cs: ${CHECKS_APPLY} (builtins.intersectAttrs (builtins.listToAttrs (map (name: { inherit name; value = null; }) [ ${names.flatMap((n) => [n, `${n}-run`]).map((n) => JSON.stringify(n)).join(" ")} ])) cs)`;
+/** What `nix build` takes to build these derivations, which their
+ * evaluation left in the store: naming the flake's attributes instead would
+ * evaluate them again. */
+export const drvInstallables = (checks: Check[]) => [...new Set(checks.map((c) => `${c.drv}^*`))];
 
 /** The checks SET runs, before the part filter. */
 export function inScope(set: string, names: string[], differs: (name: string) => boolean = () => false): string[] {
@@ -55,17 +65,28 @@ export function inScope(set: string, names: string[], differs: (name: string) =>
 }
 
 export interface Nix {
-  /** The checks of the working tree, or of a commit (`rev`). */
-  evaluate(system: string, rev?: string): Record<string, Check> | null;
-  /** Build; true when the build was cut short (a timeout, a signal, or it
+  /** The names of the working tree's checks, none of them evaluated. */
+  names(system: string): string[] | null;
+  /** The checks of the working tree, or of a commit (`rev`); with `only`,
+   * those and their `-run` derivations alone. */
+  evaluate(system: string, rev?: string, only?: string[]): Record<string, Check> | null;
+  /** Build evaluated checks; true when the build was cut short (a timeout, a signal, or it
    * never started): then what it didn't build has no verdict. */
-  build(system: string, names: string[]): boolean | void;
+  build(checks: Check[]): boolean | void;
   valid(path: string): boolean;
   /** Delete an output, so building it again reruns it. */
   forget(path: string): void;
 }
 export const nix: Nix = {
-  evaluate(system, rev) {
+  names(system) {
+    const r = tryRun("nix", ["eval", "--json", `.#checks.${system}`, "--apply", "builtins.attrNames"], { timeout: 20 * 60_000 });
+    if (r.status !== 0) {
+      console.error(r.stderr);
+      return null;
+    }
+    return JSON.parse(r.stdout);
+  },
+  evaluate(system, rev, only) {
     // A commit is unpacked from git (`git archive`) and read as a path:
     // flake: Nix refuses a pinned revision of a shallow clone, and the CI
     // checkouts are shallow.
@@ -80,7 +101,7 @@ export const nix: Nix = {
       }
     }
     const flake = dir ? `path:${dir}` : ".";
-    const r = tryRun("nix", ["eval", "--json", `${flake}#checks.${system}`, "--apply", CHECKS_APPLY], { timeout: 20 * 60_000 });
+    const r = tryRun("nix", ["eval", "--json", `${flake}#checks.${system}`, "--apply", only ? checksApply(only) : CHECKS_APPLY], { timeout: 20 * 60_000 });
     if (dir) rmSync(dir, { recursive: true, force: true });
     if (r.status !== 0) {
       console.error(r.stderr);
@@ -88,11 +109,11 @@ export const nix: Nix = {
     }
     return JSON.parse(r.stdout);
   },
-  build(system, names) {
-    if (!names.length) return false;
+  build(checks) {
+    if (!checks.length) return false;
     // --keep-going: one failure doesn't stop the rest; the exit status is
     // read from the outputs instead.
-    const r = tryRun("nix", ["build", "--keep-going", "--no-link", "-L", ...names.map((n) => `.#checks.${system}.${n}`)], { stdio: ["ignore", "inherit", "inherit"], timeout: 75 * 60_000 });
+    const r = tryRun("nix", ["build", "--keep-going", "--no-link", "-L", ...drvInstallables(checks)], { stdio: ["ignore", "inherit", "inherit"], timeout: 75 * 60_000 });
     if (r.status !== 0) console.error(`nix build exited with ${r.status}${r.cut ? " (cut short)" : ""}`);
     return !!r.cut;
   },
@@ -141,17 +162,30 @@ export function workingTree(): string {
 
 export function runSuite(set: string, system: string, part: string | undefined, n: Nix = nix, tree = ""): { result: Result; checks: Record<string, Check> } {
   const empty = (checks: Record<string, Check>) => ({ result: { set, system, part: part ?? null, tree, complete: false, checked: [], failed: [], incomplete: [], drvs: {} }, checks });
-  const checks = n.evaluate(system);
-  if (!checks) return empty({});
-  // An input alone: main's derivations, from the base commit.
-  let differs = (_: string) => false;
+  const all = n.names(system);
+  if (!all) return empty({});
+  const inPart = (names: string[]) => names.filter((c) => !part || testPart(c, PACKAGES) === part).sort();
+  let names: string[];
+  let checks: Record<string, Check>;
   if (SOURCES.some((x) => x.repo === set) || set === "nixpkgs-stable") {
+    // An input alone: every check's derivation beside main's, from the base
+    // commit.
+    const own = n.evaluate(system);
+    if (!own) return empty({});
     const base = n.evaluate(system, baseRev());
-    if (!base) return empty(checks);
-    differs = (c) => base[c]?.drv !== checks[c].drv;
+    if (!base) return empty(own);
+    names = inPart(inScope(set, all, (c) => base[c]?.drv !== own[c].drv));
+    checks = own;
+  } else {
+    names = inPart(inScope(set, all));
+    // Every check of the part, the branch-only ones too where they aren't
+    // built: one that doesn't evaluate leaves any suite incomplete.
+    const own = n.evaluate(system, undefined, inPart(all.filter((c) => !c.endsWith("-run"))));
+    if (!own) return empty({});
+    checks = own;
   }
-  const names = inScope(set, Object.keys(checks), differs).filter((c) => !part || testPart(c, PACKAGES) === part).sort();
-  n.build(system, names);
+  const build = (cs: string[]) => n.build(cs.map((c) => checks[c]));
+  build(names);
   // Once more for what didn't appear (as in t3code-nix). A failed smoke's run
   // succeeded (it always does, recording the failure), so it's deleted first:
   // rebuilding the check then reruns the smoke itself.
@@ -160,7 +194,7 @@ export function runSuite(set: string, system: string, part: string | undefined, 
     const run = checks[`${c}-run`];
     if (run && n.valid(run.out)) n.forget(run.out);
   }
-  const cut = missing.length ? !!n.build(system, missing) : false;
+  const cut = missing.length ? !!build(missing) : false;
   const failedNow = names.filter((c) => !n.valid(checks[c].out));
   // A smoke check whose run left no output at all has no evidence either
   // way; nor does anything a build that was cut short didn't build.
@@ -170,7 +204,7 @@ export function runSuite(set: string, system: string, part: string | undefined, 
     result: { set, system, part: part ?? null, tree, complete: incomplete.length === 0, checked: names, failed, incomplete, drvs: Object.fromEntries(names.map((c) => [c, checks[c].drv])),
       // The checks a suite of this set could run (branch-only ones only in
       // branch CI): what main can have a verdict on.
-      present: Object.keys(checks).filter((c) => !c.endsWith("-run") && (set === "branch" || !BRANCH_ONLY.has(c))).sort() },
+      present: all.filter((c) => !c.endsWith("-run") && (set === "branch" || !BRANCH_ONLY.has(c))).sort() },
     checks,
   };
 }

@@ -5,12 +5,17 @@
 // NixOS stable can fail or delay them.
 //
 //   node stable.ts SET SYSTEM OUT_DIR --tree=TREE [--group=stable|next] [--parent=TREE]
+//   node stable.ts branch SYSTEM OUT_DIR --tree=TREE --half=half1|half2 [--parent=TREE]
 //   node stable.ts SET OUT_DIR --move-json
 //
 // Unpacks TREE (a tree in this repository's objects) and builds the group's
 // checks. Writes OUT_DIR/stable-SET-SYSTEM-GROUP.json: {set, system, group,
 // tree, complete, failed, equivalent, branch}, and the smokes' logs under
 // OUT_DIR/smokes/stable-SET-SYSTEM-GROUP/.
+//
+// With --half (branch CI only), both groups' checks of that half
+// (scripts/lib/parts.ts), built together, so what the groups share is built
+// once; one result per group, named stable-branch-SYSTEM-GROUP-HALF.json.
 //
 // The stable-next group also runs the equivalence step: with the snapshot
 // moved to TREE's pins, every default check's derivation is unchanged, and
@@ -26,12 +31,13 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { movedTree } from "../lib/snapshot.ts";
+import { partArg, STABLE_HALVES, stableHalf, type StableHalf } from "../lib/parts.ts";
 import { SYSTEMS, tryRun, writeJson } from "../lib/util.ts";
-import { CHECKS_APPLY, type Check } from "./test.ts";
+import { CHECKS_APPLY, checksApply, drvInstallables, type Check } from "./test.ts";
 
 export type Group = "stable" | "next";
 export interface StableResult {
-  set: string; system: string; group: Group; tree?: string; complete: boolean; failed: string[];
+  set: string; system: string; group: Group; half?: StableHalf; tree?: string; complete: boolean; failed: string[];
   /** stable-next only: the equivalence step passed. */
   equivalent?: boolean; equivalence?: string; branch?: string[];
   /** The equivalence step couldn't be judged (an evaluation error): no
@@ -46,9 +52,11 @@ export function unpack(tree: string): string {
   return dir;
 }
 
+const GROUPS: Group[] = ["stable", "next"];
 const attrOf = (group: Group) => (group === "stable" ? "stableChecks" : "stableNextChecks");
-export function evaluate(src: string, _system: string, attr: string): Record<string, Check> | null {
-  const e = tryRun("nix", ["eval", "--json", `path:${src}#${attr}`, "--apply", CHECKS_APPLY], { timeout: 20 * 60_000 });
+const prefixOf = (group: Group) => (group === "stable" ? "stable-" : "stable-next-");
+export function evaluate(src: string, _system: string, attr: string, apply = CHECKS_APPLY): any {
+  const e = tryRun("nix", ["eval", "--json", `path:${src}#${attr}`, "--apply", apply], { timeout: 20 * 60_000 });
   if (e.status !== 0) {
     console.error(e.stderr);
     return null;
@@ -56,33 +64,70 @@ export function evaluate(src: string, _system: string, attr: string): Record<str
   return JSON.parse(e.stdout);
 }
 
-export function runGroup(src: string, set: string, system: string, group: Group, out: string | null = null): StableResult {
-  const attr = `legacyPackages.${system}.ci.${attrOf(group)}`;
-  const checks = evaluate(src, system, attr);
-  if (!checks) return { set, system, group, complete: false, failed: [] };
-  const names = Object.keys(checks).filter((n) => !n.endsWith("-run")).sort();
-  const build = (ns: string[]) => !!ns.length && !!tryRun("nix", ["build", "--keep-going", "--no-link", "-L", ...ns.map((n) => `path:${src}#${attr}.${n}`)],
-    { stdio: ["ignore", "inherit", "inherit"], timeout: 40 * 60_000 }).cut;
-  const valid = (p: string) => tryRun("nix-store", ["--check-validity", p]).status === 0;
-  build(names);
+/** The checks of a group that a half runs, by full name (its prefix
+ * included), less the `-run` derivations. */
+export const inHalf = (group: Group, names: string[], half: StableHalf) =>
+  names.filter((n) => !n.endsWith("-run") && stableHalf(n.slice(prefixOf(group).length)) === half);
+
+export interface StableNix {
+  evaluate(src: string, attr: string, apply?: string): any;
+  /** True when the build was cut short (see test.ts). */
+  build(checks: Check[]): boolean;
+  valid(path: string): boolean;
+  forget(path: string): void;
+}
+const nix: StableNix = {
+  evaluate: (src, attr, apply) => evaluate(src, "", attr, apply),
+  build: (checks) => !!checks.length && !!tryRun("nix", ["build", "--keep-going", "--no-link", "-L", ...drvInstallables(checks)],
+    { stdio: ["ignore", "inherit", "inherit"], timeout: 40 * 60_000 }).cut,
+  valid: (p) => tryRun("nix-store", ["--check-validity", p]).status === 0,
+  forget: (p) => { tryRun("nix-store", ["--delete", p]); },
+};
+
+/** Evaluate and build the groups' checks (a half's, when given) in one
+ * build, and give each group its own result. When they don't evaluate
+ * together, each runs alone: one group's error is never another's. */
+export function runGroups(src: string, set: string, system: string, groups: Group[], out: string | null = null, half?: StableHalf, n: StableNix = nix): StableResult[] {
+  const id = (group: Group) => ({ set, system, group, ...(half ? { half } : {}) });
+  const unevaluated = (): StableResult[] => groups.length > 1
+    ? groups.flatMap((g) => runGroups(src, set, system, [g], out, half, n))
+    : groups.map((group) => ({ ...id(group), complete: false, failed: [] }));
+  const attr = `legacyPackages.${system}.ci`;
+  const each = (apply: (g: Group) => string) => `ci: { ${groups.map((g) => `${g} = (${apply(g)}) ci.${attrOf(g)};`).join(" ")} }`;
+  // Only the names, then only this half's checks: the module's evaluation
+  // takes most of a suite's.
+  const only: Partial<Record<Group, string[]>> = {};
+  if (half) {
+    const all: Record<Group, string[]> | null = n.evaluate(src, attr, each(() => "builtins.attrNames"));
+    if (!all) return unevaluated();
+    for (const g of groups) only[g] = inHalf(g, all[g], half);
+  }
+  const byGroup: Record<Group, Record<string, Check>> | null = n.evaluate(src, attr, each((g) => (only[g] ? checksApply(only[g]) : CHECKS_APPLY)));
+  if (!byGroup) return unevaluated();
+  const checks: Record<string, Check> = Object.assign({}, ...groups.map((g) => byGroup[g]));
+  const names = Object.keys(checks).filter((c) => !c.endsWith("-run")).sort();
+  n.build(names.map((c) => checks[c]));
   // Once more, rerunning a failed smoke itself (see test.ts).
-  const missing = names.filter((n) => !valid(checks[n].out));
-  for (const n of missing) if (checks[`${n}-run`] && valid(checks[`${n}-run`].out)) tryRun("nix-store", ["--delete", checks[`${n}-run`].out]);
+  const missing = names.filter((c) => !n.valid(checks[c].out));
+  for (const c of missing) if (checks[`${c}-run`] && n.valid(checks[`${c}-run`].out)) n.forget(checks[`${c}-run`].out);
   // A build cut short (a timeout, a signal) leaves no verdict on what it
   // didn't build: incomplete, never failed.
-  const cut = build(missing);
-  const failedNow = names.filter((n) => !valid(checks[n].out));
-  const incomplete = failedNow.filter((n) => cut || (checks[`${n}-run`] && !valid(checks[`${n}-run`].out)));
-  if (out) {
-    for (const n of names) {
-      const run = checks[`${n}-run`];
-      if (!run || !valid(run.out)) continue;
-      const dest = join(out, "smokes", `stable-${set}-${system}-${group}`, n);
-      mkdirSync(dest, { recursive: true });
-      cpSync(run.out, dest, { recursive: true, dereference: true });
+  const cut = n.build(missing.map((c) => checks[c]));
+  const failedNow = names.filter((c) => !n.valid(checks[c].out));
+  const incomplete = new Set(failedNow.filter((c) => cut || (checks[`${c}-run`] && !n.valid(checks[`${c}-run`].out))));
+  return groups.map((group) => {
+    const own = (c: string) => Object.hasOwn(byGroup[group], c);
+    if (out) {
+      for (const c of names.filter(own)) {
+        const run = checks[`${c}-run`];
+        if (!run || !n.valid(run.out)) continue;
+        const dest = join(out, "smokes", `stable-${set}-${system}-${group}`, c);
+        mkdirSync(dest, { recursive: true });
+        cpSync(run.out, dest, { recursive: true, dereference: true });
+      }
     }
-  }
-  return { set, system, group, complete: incomplete.length === 0, failed: failedNow.filter((n) => !incomplete.includes(n)) };
+    return { ...id(group), complete: ![...incomplete].some(own), failed: failedNow.filter((c) => own(c) && !incomplete.has(c)) };
+  });
 }
 
 /** The equivalence step (see the top). */
@@ -158,34 +203,40 @@ if (import.meta.main) {
   }
   const [set, system, out] = pos;
   const tree = argv.find((a) => a.startsWith("--tree="))?.slice(7);
-  const group = (argv.find((a) => a.startsWith("--group="))?.slice(8) ?? "stable") as Group;
-  if (!set || !system || !out || !tree || !["stable", "next"].includes(group)) {
-    console.error("usage: stable.ts SET SYSTEM OUT_DIR --tree=TREE [--group=stable|next] [--parent=TREE]");
+  const groupArg = argv.find((a) => a.startsWith("--group="))?.slice(8);
+  const half = partArg(argv, STABLE_HALVES, "--half");
+  // A half's result is never a whole group's, which publish reads (moveOf):
+  // branch CI only, and always both groups.
+  if (!set || !system || !out || !tree || ![undefined, ...GROUPS].includes(groupArg as Group) || (half && (set !== "branch" || groupArg))) {
+    console.error("usage: stable.ts SET SYSTEM OUT_DIR --tree=TREE [--group=stable|next] [--parent=TREE], or branch SYSTEM OUT_DIR --tree=TREE --half=half1|half2 [--parent=TREE]");
     process.exit(2);
   }
+  const groups: Group[] = half ? GROUPS : [(groupArg ?? "stable") as Group];
   mkdirSync(out, { recursive: true });
   const parent = argv.find((a) => a.startsWith("--parent="))?.slice(9);
   const src = unpack(tree);
   let code = 1;
   try {
-    const r: StableResult = { ...runGroup(src, set, system, group, out), tree };
-    if (group === "next" && set !== "branch") {
-      const eq = equivalence(tree, src, system);
-      r.equivalent = eq.equivalent;
-      r.equivalence = eq.why;
-      if (eq.unknown) r.equivalenceUnknown = true;
+    const ours: StableResult[] = runGroups(src, set, system, groups, out, half).map((r) => ({ ...r, tree }));
+    let theirs: StableResult[] | null = null;
+    const compare = ours.filter((r) => r.failed.length || !r.complete).map((r) => r.group);
+    if (parent && compare.length) {
+      const psrc = unpack(parent);
+      try { theirs = runGroups(psrc, "parent", system, compare, null, half); } finally { rmSync(psrc, { recursive: true, force: true }); }
     }
-    if (parent) {
-      let theirs: StableResult | null = null;
-      if (r.failed.length || !r.complete) {
-        const psrc = unpack(parent);
-        try { theirs = runGroup(psrc, "parent", system, group); } finally { rmSync(psrc, { recursive: true, force: true }); }
+    for (const r of ours) {
+      const { group } = r;
+      if (group === "next" && set !== "branch") {
+        const eq = equivalence(tree, src, system);
+        r.equivalent = eq.equivalent;
+        r.equivalence = eq.why;
+        if (eq.unknown) r.equivalenceUnknown = true;
       }
-      r.branch = regressions(r, theirs);
+      if (parent) r.branch = regressions(r, theirs?.find((t) => t.group === group) ?? null);
+      writeJson(join(out, `stable-${set}-${system}-${group}${half ? `-${half}` : ""}.json`), r);
+      console.log(`NixOS ${group === "stable" ? "stable" : "stable-next"} ${system}${half ? ` (${half})` : ""}: ${r.complete ? `${r.failed.length} failed` : "incomplete"}${r.equivalence ? `; ${r.equivalence}` : ""}`);
     }
-    writeJson(join(out, `stable-${set}-${system}-${group}.json`), r);
-    console.log(`NixOS ${group === "stable" ? "stable" : "stable-next"} ${system}: ${r.complete ? `${r.failed.length} failed` : "incomplete"}${r.equivalence ? `; ${r.equivalence}` : ""}`);
-    code = r.complete ? 0 : 1;
+    code = ours.every((r) => r.complete) ? 0 : 1;
   } finally {
     rmSync(src, { recursive: true, force: true });
   }

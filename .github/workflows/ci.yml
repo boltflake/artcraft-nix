@@ -5,9 +5,11 @@
 #   2. this workflow runs the full suite on both systems and posts `tested`
 #   3. fast-forward main to that commit (landed.yml then dispatches update.yml)
 # A branch more than one commit ahead of main is refused, so no untested
-# commit in the middle reaches main. The default suite runs in parts
-# (scripts/lib/parts.ts) and NixOS stable in its two groups, each on a runner
-# of its own; a job sampler records where the time goes.
+# commit in the middle reaches main. The default suite runs in parts and
+# NixOS stable in two halves (scripts/lib/parts.ts), each on a runner of its
+# own, and what only branch CI runs in `extras`; a job sampler records where
+# the time goes. The organisation's plan runs 20 jobs at once, for every
+# workflow together: count before adding one.
 # The update bot publishes through update.yml instead (its pushes start no
 # workflows).
 name: ci
@@ -72,26 +74,13 @@ jobs:
       - name: The default suite
         timeout-minutes: 80
         run: node scripts/ci/test.ts branch ${{ matrix.system }} results --part=${{ matrix.part }}
-      # The resolver, once, through glibc and systemd-resolved (a NixOS VM
-      # test; it needs KVM, which x86_64 runners have).
-      - name: The hosts-file resolver VM test
-        if: matrix.system == 'x86_64-linux' && matrix.part == 'flake'
-        timeout-minutes: 30
-        run: |
-          sudo chmod 666 /dev/kvm
-          nix build --no-link -L .#legacyPackages.x86_64-linux.ci.vmTests.resolver
-      # The font folder, in a VM: WordCraft finds a font through it
-      # (lib/vm-fonts.nix). KVM too.
-      - name: The font folder VM test
-        if: matrix.system == 'x86_64-linux' && matrix.part == 'flake'
-        timeout-minutes: 30
-        run: nix build --no-link -L .#legacyPackages.x86_64-linux.ci.vmTests.fonts
-      # The unfree fonts' families (lib/font-catalogue.nix), here only, so
-      # no update run waits on their downloads.
+      # The unfree fonts' families (lib/font-catalogue.nix), in branch CI
+      # only, so no update run waits on their downloads. x86_64's are in
+      # `extras`.
       - name: The unfree fonts
-        if: matrix.part == 'flake'
+        if: matrix.system == 'aarch64-linux' && matrix.part == 'flake'
         timeout-minutes: 20
-        run: nix build --no-link -L .#legacyPackages.${{ matrix.system }}.ci.fontsUnfree
+        run: nix build --no-link -L .#legacyPackages.aarch64-linux.ci.fontsUnfree
       # A job that succeeds has written its own result, so an earlier
       # attempt's artifact can't stand in for it.
       - name: The result was written
@@ -106,16 +95,37 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # NixOS stable: both groups. A failure fails the branch only when the
-  # branch made it fail (the parent's tree passes it); an incomplete result
-  # fails it, and so does a step that runs out of time (no result file).
+  # What only branch CI runs, built together: the NixOS VM tests (they need
+  # KVM, which x86_64 runners have) and x86_64's unfree fonts. The resolver
+  # goes through glibc and systemd-resolved (lib/vm-test.nix); in the other
+  # VM, WordCraft finds a font through the font folder (lib/vm-fonts.nix).
+  extras:
+    needs: one-commit
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: The VM tests and the unfree fonts
+        timeout-minutes: 45
+        run: |
+          sudo chmod 666 /dev/kvm
+          ci=.#legacyPackages.x86_64-linux.ci
+          nix build --keep-going --no-link -L "$ci.vmTests.resolver" "$ci.vmTests.fonts" "$ci.fontsUnfree"
+
+  # NixOS stable: both groups in each half, so checks the groups share are
+  # built once. A failure fails the branch only when the branch made it fail
+  # (the parent's tree passes it); an incomplete result fails it, and so does
+  # a step that runs out of time (no result file).
   stable:
     needs: one-commit
     strategy:
       fail-fast: false
       matrix:
         system: [x86_64-linux, aarch64-linux]
-        group: [stable, next]
+        half: [half1, half2]
     runs-on: ${{ matrix.system == 'aarch64-linux' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 90
     steps:
@@ -124,28 +134,31 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - name: The runner, and a sampler for the job's length
-        run: scripts/ci/sample.sh "results/sampler-$GITHUB_JOB-${{ matrix.system }}-${{ matrix.group }}.txt"
+        run: scripts/ci/sample.sh "results/sampler-$GITHUB_JOB-${{ matrix.system }}-${{ matrix.half }}.txt"
       - uses: ./.github/actions/setup
       - name: NixOS stable
         timeout-minutes: 80
         run: |
           node scripts/ci/stable.ts branch ${{ matrix.system }} results \
-            --tree="$(git rev-parse 'HEAD^{tree}')" --parent="$(git rev-parse 'HEAD~1^{tree}')" --group=${{ matrix.group }}
+            --tree="$(git rev-parse 'HEAD^{tree}')" --parent="$(git rev-parse 'HEAD~1^{tree}')" --half=${{ matrix.half }}
       - name: The result was written
-        run: test -s results/stable-branch-${{ matrix.system }}-${{ matrix.group }}.json
+        run: |
+          for group in stable next; do
+            test -s "results/stable-branch-${{ matrix.system }}-$group-${{ matrix.half }}.json"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           # A re-run replaces its earlier attempt's artifact.
           overwrite: true
-          name: results-${{ matrix.system }}-stable-${{ matrix.group }}
+          name: results-${{ matrix.system }}-stable-${{ matrix.half }}
           path: results
           if-no-files-found: error
           retention-days: 7
 
   # Runs whatever happened before, so a failure leaves a `failure` status.
   tested:
-    needs: [one-commit, test, stable]
+    needs: [one-commit, test, extras, stable]
     if: always()
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -166,6 +179,7 @@ jobs:
           SHA: ${{ github.sha }}
           ONE_COMMIT: ${{ needs.one-commit.result }}
           TEST: ${{ needs.test.result }}
+          EXTRAS: ${{ needs.extras.result }}
           STABLE: ${{ needs.stable.result }}
           DOWNLOAD: ${{ steps.download.outcome }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -176,10 +190,12 @@ jobs:
               jq -se 'length == 1 and .[0].complete == true and .[0].failed == []' "results/result-branch-$system-$part.json" >/dev/null || ok=false
             done
             for group in stable next; do
-              jq -se 'length == 1 and .[0].branch == []' "results/stable-branch-$system-$group.json" >/dev/null || ok=false
+              for half in half1 half2; do
+                jq -se 'length == 1 and .[0].branch == []' "results/stable-branch-$system-$group-$half.json" >/dev/null || ok=false
+              done
             done
           done
-          if [ "$ok" = true ] && [ "$ONE_COMMIT" = success ] && [ "$TEST" = success ] && [ "$STABLE" = success ] && [ "$DOWNLOAD" = success ]; then
+          if [ "$ok" = true ] && [ "$ONE_COMMIT" = success ] && [ "$TEST" = success ] && [ "$EXTRAS" = success ] && [ "$STABLE" = success ] && [ "$DOWNLOAD" = success ]; then
             state=success; desc="full suite passed on x86_64-linux and aarch64-linux"
           else
             state=failure; desc="full suite failed (or NixOS stable broke); see the run"
