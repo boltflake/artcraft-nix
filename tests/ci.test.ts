@@ -13,7 +13,9 @@ import { merge } from "../scripts/ci/merge-parts.ts";
 import { decide, load, outcome, plan, verdict } from "../scripts/ci/narrow.ts";
 import * as narrowMod from "../scripts/ci/narrow.ts";
 import { SCHEDULED } from "../scripts/ci/reconcile.ts";
-import { apply, heldReleases, incompleteReason, metaOf } from "../scripts/ci/issues.ts";
+import { apply, heldReleases, incompleteReason, metaOf, packagesFor, precedence as precedenceOf } from "../scripts/ci/issues.ts";
+import { ALLOWED_ACTIONS } from "../scripts/ci/automerge.ts";
+import { hasMoved, MAX_ATTEMPTS, restart } from "../scripts/ci/moved.ts";
 import { assess } from "../scripts/ci/health.ts";
 import { regressions } from "../scripts/ci/stable.ts";
 import { SOURCES } from "../shared/sources.ts";
@@ -488,6 +490,29 @@ test("dependabot: every composite action has its own entry", () => {
   const actions = execFileSync("ls", [join(import.meta.dirname, "..", ".github", "actions")], { encoding: "utf8" }).split("\n").filter(Boolean);
   for (const a of actions) assert.ok(listed.has(`/.github/actions/${a}`), `${a} is missing from dependabot.yml's directories`);
   assert.ok(listed.has("/"));
+  // Two groups in order: `tested` (minor and patch of what automerge.yml may
+  // land) before the catch-all, so the two aren't mixed in one PR.
+  const groups = yaml(join(import.meta.dirname, "..", ".github", "dependabot.yml")).updates[0].groups;
+  assert.deepEqual(Object.keys(groups), ["tested", "actions"]);
+  assert.deepEqual(groups.tested, { patterns: [...ALLOWED_ACTIONS], "update-types": ["minor", "patch"] });
+  assert.deepEqual(groups.actions, { patterns: ["*"] });
+});
+
+test("automerge: branch CI runs every action it may land, and every file pins it to that SHA", () => {
+  const root = join(import.meta.dirname, "..", ".github");
+  const usesOf = (doc: any): string[] => [...Object.values(doc.jobs ?? {}).flatMap((j: any) => j.steps ?? []), ...(doc.runs?.steps ?? [])]
+    .map((s: any) => s.uses).filter((u: any) => typeof u === "string");
+  const setup = usesOf(yaml(join(root, "actions", "setup", "action.yml")));
+  const files = [...workflows().map(([f, wf]): [string, string[]] => [f, usesOf(wf)]), ["setup", setup] as [string, string[]]];
+  const ci = files.find(([f]) => f === "ci.yml")![1];
+  const refs = (uses: string[], action: string) => [...new Set(uses.filter((u) => u.startsWith(`${action}@`)))];
+  for (const action of ALLOWED_ACTIONS) {
+    const [ref, ...more] = refs(action === "actions/setup-node" ? setup : ci, action);
+    assert.ok(ref && more.length === 0, `branch CI runs ${action} at one SHA`);
+    for (const [f, uses] of files) for (const u of refs(uses, action)) assert.equal(u, ref, f);
+  }
+  const oneCommit = workflows().find(([f]) => f === "ci.yml")![1].jobs["one-commit"].steps;
+  assert.ok(oneCommit.some((s: any) => s.uses === "./.github/actions/setup" && s.with.nix === false), "setup's non-Nix path");
 });
 
 test("health: stale KV writes, a stale repository, auth, and update-lag after an hour", () => {
@@ -756,6 +781,9 @@ test("status: a pin the watcher saw pulled (a prerelease again) counts as gone",
 
 // Each workflow as parsed YAML (yq, in the unit check's inputs), so a test
 // reads its jobs and steps however they're written.
+function yaml(file: string): any {
+  return JSON.parse(execFileSync("yq", ["-o=json", ".", file], { encoding: "utf8" }));
+}
 function workflows(): [string, any][] {
   const dir = join(import.meta.dirname, "..", ".github", "workflows");
   const files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort();
@@ -779,4 +807,116 @@ test("workflows: every scheduled workflow is in reconcile's SCHEDULED", () => {
   const scheduled = workflows().filter(([, wf]) => wf?.on?.schedule).map(([f]) => f);
   assert.ok(scheduled.length > 0);
   assert.deepEqual(SCHEDULED.map(([w]) => w).sort(), scheduled.sort());
+});
+
+const t0 = Date.parse("2026-11-22T00:00:00Z");
+const at = (minutes: number) => new Date(t0 + minutes * 60_000);
+const failed = (version: string, detail: string, fingerprint = `fp-${version}`) =>
+  ({ kind: "test-failed", repo: "vectorcraft", version, detail, fingerprint });
+const passed = (version: string) => ({ kind: "pass", repo: "vectorcraft", version, detail: "" });
+const statesOf = (gh: Fake) => gh.issueList.map((i) => i.state);
+
+test("issues: a recurrence opens a new issue and leaves the closed one untouched", async () => {
+  const gh = new Fake();
+  await apply([failed("0.24.0", "vectorcraft-files")], gh, at(0), "https://run/1", null, at(0).toISOString());
+  await apply([passed("0.24.1")], gh, at(1), "https://run/2", null, at(1).toISOString());
+  const before = structuredClone(gh.issueList[0]);
+  await apply([failed("0.27.0", "vectorcraft-files")], gh, at(2), "https://run/3", null, at(2).toISOString());
+  assert.deepEqual(statesOf(gh), ["closed", "open"]);
+  assert.deepEqual(gh.issueList[0], before, "no comment, no edit");
+  assert.match(gh.issueList[1].body, /First seen in https:\/\/run\/3$/);
+  assert.deepEqual(heldReleases(await gh.issues()), [{ repo: "vectorcraft", version: "0.27.0", fingerprint: "fp-0.27.0" }], "the new one holds");
+  await apply([passed("0.27.1")], gh, at(3), "", null, at(3).toISOString());
+  assert.deepEqual(statesOf(gh), ["closed", "closed"]);
+  assert.deepEqual(gh.issueList[0], before);
+});
+
+test("issues: no reminders; the same failure at a new version or upload moves the hold quietly; a new detail is a comment", async () => {
+  const gh = new Fake();
+  await apply([failed("0.27.0", "files")], gh, at(0), "https://run/1");
+  await apply([failed("0.27.0", "files")], gh, at(3 * 24 * 60), "https://run/2");
+  assert.match(gh.issueList[0].body, /First seen in https:\/\/run\/1$/);
+  await apply([failed("0.27.0", "files", "reupload")], gh, at(3 * 24 * 60 + 1), "https://run/3");
+  assert.equal(heldReleases(await gh.issues())[0].fingerprint, "reupload");
+  await apply([failed("0.28.0", "files")], gh, at(3 * 24 * 60 + 2), "https://run/4");
+  assert.deepEqual(heldReleases(await gh.issues()), [{ repo: "vectorcraft", version: "0.28.0", fingerprint: "fp-0.28.0" }]);
+  assert.match(gh.issueList[0].body, /version ` 0\.28\.0 `[\s\S]*First seen in https:\/\/run\/1\nLatest seen in https:\/\/run\/4$/);
+  assert.deepEqual(gh.issueList[0].comments, []);
+  await apply([failed("0.29.0", "smoke")], gh, at(3 * 24 * 60 + 3), "https://run/5");
+  assert.deepEqual(gh.issueList[0].comments, ["Changed at ` 0.29.0 `:\n\n```\nsmoke\n```\n\nhttps://run/5"]);
+  assert.equal(gh.issueList.length, 1);
+  // An issue from before, with a reminder's time in its metadata, still
+  // reads, and loses it on the next edit.
+  const old = new Fake();
+  await apply([failed("0.27.0", "files")], old, at(0));
+  old.issueList[0].body = old.issueList[0].body.replace('"seen"', '"reminded":"2026-11-22T00:00:00.000Z","seen"');
+  await apply([failed("0.28.0", "files")], old, at(1));
+  assert.deepEqual([old.issueList.length, metaOf(old.issueList[0])!.version, old.issueList[0].body.includes("reminded")], [1, "0.28.0", false]);
+});
+
+test("issues: a run that read upstream before the close files nothing; a later one does", async () => {
+  const gh = new Fake();
+  gh.clock = () => at(30);
+  await apply([failed("0.27.0", "files")], gh, at(10), "", null, at(10).toISOString());
+  await apply([passed("0.27.0")], gh, at(30), "", null, at(20).toISOString());
+  for (const m of [15, 25]) {
+    await apply([failed("0.27.0", "files")], gh, at(40), "", null, at(m).toISOString());
+    assert.deepEqual(statesOf(gh), ["closed"], `read at ${m}`);
+  }
+  await apply([failed("0.27.0", "files")], gh, at(41), "", null, at(35).toISOString());
+  assert.deepEqual(statesOf(gh), ["closed", "open"]);
+  // The run's own failure is about the run: it always counts.
+  const own = { kind: "update-failed", repo: null, version: null, detail: "a job failed" };
+  const run = new Fake();
+  run.clock = () => at(30);
+  await apply([own], run, at(10), "", null, at(10).toISOString());
+  await apply([{ kind: "run-ok", repo: null, version: null, detail: "" }], run, at(30), "", null, at(20).toISOString());
+  await apply([own], run, at(40), "", null, at(5).toISOString());
+  assert.deepEqual(statesOf(run), ["closed", "open"]);
+});
+
+test("issues: main moved under the run: its verdicts on the old base are dropped, upstream's news stays", () => {
+  const run = [failed("0.27.0", "files"), { kind: "combination-failed", repo: "figcraft", version: "1", detail: "" }, { kind: "env-broken", repo: null, version: null, detail: "" },
+    { kind: "resolve-failed", repo: "figcraft", version: null, detail: "" }, { kind: "tag-mismatch", repo: null, version: null, detail: "" }] as any[];
+  assert.equal(precedenceOf(run).length, 5);
+  assert.deepEqual(precedenceOf([...run, { kind: "main-moved", repo: null, version: null, detail: "" }]).map((o) => o.kind), ["resolve-failed", "tag-mismatch", "main-moved"]);
+  const versions = join(import.meta.dirname, "..", "versions");
+  assert.ok(packagesFor({ SEEN_AT: at(0).toISOString() }, versions));
+  assert.equal(packagesFor({ SEEN_AT: at(0).toISOString() }, versions, [], true), null, "an old checkout closes nothing as dropped");
+});
+
+test("moved: the target ref's movement, retries up to the cap, and errors", async () => {
+  const [base, next] = ["a".repeat(40), "b".repeat(40)];
+  const gh = new Fake();
+  gh.refMap = { "refs/heads/main": base, "refs/heads/main-2": next };
+  assert.equal(await hasMoved(base, gh, {}), false);
+  gh.refMap["refs/heads/main"] = next;
+  assert.equal(await hasMoved(base, gh, {}), true);
+  const warned: string[] = [];
+  assert.equal(await hasMoved(base, new Fake(), {}, (m) => warned.push(m)), false);
+  assert.equal(await hasMoved(base, { refs: async () => { throw new Error("502"); } }, {}, (m) => warned.push(m)), false);
+  assert.equal(warned.length, 2);
+  assert.equal(await hasMoved(base, new Fake(), { MOVED: "true" }), true, "seen earlier in the run");
+  const kinds = async (env: NodeJS.ProcessEnv, g: Pick<Fake, "dispatch"> = gh) => (await restart(g, env, "main moved")).map((o) => o.kind);
+  assert.deepEqual(await kinds({ ATTEMPT: "0" }), ["main-moved", "redispatched"]);
+  assert.deepEqual(await kinds({ GITHUB_REF: "refs/heads/fix/x", DRY_RUN: "true" }), ["main-moved", "redispatched"]);
+  assert.deepEqual(await kinds({ ATTEMPT: String(MAX_ATTEMPTS - 1) }), ["main-moved", "update-failed"]);
+  assert.deepEqual(await kinds({ ATTEMPT: "x" }), ["main-moved", "update-failed"]);
+  assert.deepEqual(await kinds({}, { dispatch: async () => { throw new Error("503"); } }), ["main-moved", "update-failed"]);
+  assert.deepEqual(gh.dispatches, [["update.yml", "main", { attempt: "1" }], ["update.yml", "fix/x", { attempt: "1", dry_run: "true" }]]);
+});
+
+test("workflows: a run whose main moved skips narrowing and starts again; landing a change starts one", () => {
+  const all = new Map(workflows());
+  const { jobs } = all.get("update.yml");
+  for (const j of ["narrow", "decide"]) assert.match(jobs[j].if, /needs\.narrow-plan\.outputs\.moved != 'true'/, j);
+  assert.equal(jobs["narrow-plan"].outputs.moved, "${{ steps.moved.outputs.moved }}");
+  const steps: any[] = jobs.reconcile.steps;
+  const index = (what: string) => steps.findIndex((s) => (s.run ?? s.uses).includes(what));
+  assert.ok(index("reconcile.ts") < index("moved.ts") && index("moved.ts") < index("upload-artifact"), "after the repairs, before the upload");
+  assert.match(steps[index("moved.ts")].if, /!cancelled\(\) && .*inputs != '' && \(needs\.publish\.result != 'success' \|\| needs\.publish\.outputs\.ok != 'true'\)/);
+  assert.equal(steps[index("moved.ts")].env.MOVED, "${{ needs.narrow-plan.outputs.moved }}");
+  assert.ok(jobs.reconcile.needs.includes("narrow-plan"));
+  const landed = all.get("landed.yml");
+  assert.deepEqual([landed.on.push, landed.jobs.dispatch.if, landed.jobs.dispatch.permissions], [{ branches: ["main"] }, "vars.UPDATES == 'true'", { actions: "write" }]);
 });

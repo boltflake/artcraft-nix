@@ -280,10 +280,12 @@ test("publish: a snapshot catch-up alone lands only when the move passes, with n
   assert.ok(moved.observations.some((o) => o.kind === "stable-current"), JSON.stringify(moved.observations));
   assert.ok(!moved.observations.some((o) => o.kind === "test-passed"));
   // Main has moved since (here, by that catch-up): a failed catch-up of the
-  // old tree says nothing.
-  const stale = await inDir(dir, () => publish(cand, ["stable-snapshot"], t, new Fake(), { ATTEMPT: "0" }, "origin",
+  // old tree says nothing about it, and a new run starts on the new main.
+  const gh = new Fake();
+  const stale = await inDir(dir, () => publish(cand, ["stable-snapshot"], t, gh, { ATTEMPT: "0" }, "origin",
     { move: false, reason: "stable-next failed: x", stable: "fail", stableFailed: ["x"], decided: true } as any));
-  assert.deepEqual(stale.observations.map((o) => o.kind), ["main-moved"], "only that main moved (issues.ts drops the old tree's evidence)");
+  assert.deepEqual(stale.observations.map((o) => o.kind), ["main-moved", "redispatched"], "only that main moved (issues.ts drops the old tree's evidence)");
+  assert.deepEqual(gh.dispatches, [["update.yml", "main", { attempt: "1" }]]);
 });
 
 test("publish: a marker-only input lands with no release name and passes no release", async () => {

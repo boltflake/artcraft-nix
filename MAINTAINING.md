@@ -75,7 +75,10 @@ upstream. A dry run (`dry_run`) works either way. Before turning it on,
 re-pin every repository through branch CI (`node scripts/pin.ts --all`, one
 commit), so the first real run has almost nothing to catch up on. The status
 page deploys only once `PAGES` is `true`, with the Pages source set to
-"GitHub Actions".
+"GitHub Actions". Scoped Dependabot action bumps land by themselves only once
+`AUTOMERGE` is `true`, rebase merging is allowed in the repository's settings,
+and `main`'s ruleset requires branches to be up to date for `tested`
+(`strict_required_status_checks_policy: true`).
 
 **Security settings.** Turn on, in the repository's Settings under "Advanced
 Security": secret scanning with push protection, private vulnerability
@@ -110,6 +113,9 @@ key are verified afresh; stable pins keep their verified hashes.
 
 The update runs, the hourly health check and the weekly tooling check open
 issues and close them by themselves (`PROBLEMS` in `scripts/ci/issues.ts`).
+Closed issues stay closed as history: a recurrence opens a new issue. An open
+one is commented on only when its detail changes; a new version failing the
+same way updates its body.
 Each issue is keyed by kind, repository and scope, hidden in its body. Holds
 are per repository release, keyed by the release's fingerprint (every
 required asset's ID and digest): a repaired upload is a new input.
@@ -140,7 +146,8 @@ write pins), test the candidate on both systems in parts
 (`scripts/lib/parts.ts`: three app parts by size, Studio, the flake-wide checks,
 `default-build`) and NixOS stable's two groups, then narrow if it failed (`main`
 alone in parts, each input alone, the final tree again), publish (fast-forward
-only; when `main` moves it re-dispatches, at most 3 runs in a row), reconcile
+only; when `main` moves, during any stage, the run starts again on the new
+`main`, at most 3 runs in a row, and drops its verdicts on the old), reconcile
 tags and releases, and write issues. A test job fails only when it couldn't
 produce a complete result; a check failing is a verdict read from its result
 file. Every run tests every package. A held release is retried in a run with
@@ -166,6 +173,22 @@ sampler (`scripts/ci/sample.sh`) for the timings. If the target is missed,
 testing only what changed is worth revisiting.
 
 ## Making changes
+
+Landing a change on `main` dispatches `update.yml` at once (`landed.yml`)
+instead of waiting for the hourly run; held releases are retried then when
+nothing else is new.
+
+**Dependabot action bumps.** Dependabot groups minor and patch bumps of the
+four actions branch CI exercises (`actions/checkout`, `actions/setup-node`,
+`actions/upload-artifact`, `actions/download-artifact`) under `tested`, and
+leaves major bumps, `cachix/*` and the Pages actions in `actions`. Once `ci`
+passes on a Dependabot branch and `AUTOMERGE` is `true`, `automerge.yml` runs
+`main`'s copy of `scripts/ci/automerge.ts`, which checks the PR, its verified
+commit, the `tested` status, the up-to-date rule, that `main` is still the
+commit's parent, that every changed line is a pinned minor or patch bump whose
+SHA is upstream's tag and was run by `ci.yml`; then it rebase-merges and
+starts an update run. Anything else stays open for a person: `@dependabot
+rebase`, read the compare diff, wait for `tested`, merge.
 
 ### Adding a package
 
@@ -240,8 +263,9 @@ go by an input's name, and a new input must be taught to each:
 Release names follow the table alone.
 
 Evidence about main's tree as a run found it (`stable-current`, main's
-stable verdict, `env-ok`) is dropped when publish reports that main moved
-under the run (`main-moved`); evidence about the snapshot as the run found
+stable verdict, `env-ok`), and the run's `test-failed`, `combination-failed`
+and `env-broken` verdicts, are dropped when main moved under the run
+(`main-moved`, from publish or reconcile, `scripts/ci/moved.ts`); evidence about the snapshot as the run found
 it (resolve's about its downloads, and the Studio hosts diagnostic of its
 Studio) is dropped too when main moved or the landing moved the snapshot
 (the next run looks at the new pins).

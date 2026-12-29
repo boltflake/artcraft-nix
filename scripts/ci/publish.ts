@@ -41,9 +41,8 @@ import { obs, type Observation } from "../update.ts";
 import { kindOf, load, rules, tree, type Input } from "./candidate.ts";
 import { behind, movedTree } from "../lib/snapshot.ts";
 import { client, type Client } from "./gh.ts";
+import { restart } from "./moved.ts";
 
-/** At most this many runs in a row (the first and two re-dispatches). */
-export const MAX_ATTEMPTS = 3;
 /** publish's MOVE_JSON (stable.ts --move-json): whether the snapshot moves,
  * and the stable group's own outcome on the published set. */
 export interface Move { move: boolean; reason?: string; stable?: "pass" | "fail" | "incomplete"; stableFailed?: string[]; decided?: boolean }
@@ -129,7 +128,6 @@ export async function publish(dir: string, final: string[], expectedTree: string
   remote = "origin", move: Move | null = null, now = new Date()): Promise<{ observations: Observation[]; release: string | null }> {
   const c = load(dir);
   const dry = env.DRY_RUN === "true";
-  const attempt = Number(env.ATTEMPT || 0);
   if (!dry && env.GITHUB_REF && env.GITHUB_REF !== "refs/heads/main") throw new Failed(`a real run publishes only from main, not ${env.GITHUB_REF}`);
   if (git("rev-parse", "HEAD") !== c.base) throw new Failed(`checkout is not the candidate's base ${c.base}`);
   const tested = tree(dir, final.join(","));
@@ -166,34 +164,19 @@ export async function publish(dir: string, final: string[], expectedTree: string
     ...chosen.filter((i) => kindOf(i) === "release" && i.from && i.to && compareVersions(i.to, i.from) < 0)
       .map((i) => obs("downgrade", i.name, i.to, `upstream pulled ${i.from}; main moved back to ${i.to}`, { from: i.from!, to: i.to! })),
   ];
-  if (catchUpOnly && !moved) {
-    // About main's tree as it was: stale if main has moved since (a hand
-    // repair, say), and the next run judges the new one.
-    if (!dry) {
-      git("fetch", "-q", remote, "main");
-      if (git("rev-parse", "FETCH_HEAD") !== c.base) return { observations: [obs("main-moved", null, null, "main moved during the catch-up")], release: null };
-    }
-    return { observations, release: null };
-  }
   // Main moved meanwhile: the new run tests against the new main (a tested
   // candidate is never rebased). Checked first, so a release name another
   // publish took meanwhile isn't mistaken for a conflict.
-  const redispatch = async (why: string) => {
-    // main-moved: this run's evidence about main's tree is stale
-    // (issues.ts precedence).
-    const mainMoved = obs("main-moved", null, null, why);
-    if (attempt + 1 >= MAX_ATTEMPTS) {
-      return { observations: [mainMoved, obs("update-failed", null, null, `main kept moving during ${MAX_ATTEMPTS} runs in a row; giving up until the next trigger`)], release: null };
+  const redispatch = async (why: string) => ({ observations: await restart(gh, env, why), release: null });
+  if (catchUpOnly && !moved) {
+    // About main's tree as it was: stale if main has moved since (a hand
+    // repair, say), and a new run judges the new one.
+    if (!dry) {
+      git("fetch", "-q", remote, "main");
+      if (git("rev-parse", "FETCH_HEAD") !== c.base) return redispatch("main moved during the catch-up");
     }
-    try {
-      await gh.dispatch("update.yml", "main", { attempt: String(attempt + 1) });
-    } catch (e: any) {
-      // Main-moved still reaches the issues job; the hourly backstop runs
-      // the update again.
-      return { observations: [mainMoved, obs("update-failed", null, null, `${why}, and re-dispatching failed: ${e?.message ?? e}`)], release: null };
-    }
-    return { observations: [mainMoved, obs("redispatched", null, null, `${why}; attempt ${attempt + 1}`)], release: null };
-  };
+    return { observations, release: null };
+  }
   // An earlier try of this very publish that landed (the bot's commit of
   // this tree on this base): done, whatever its release name.
   const landedAt = (head: string) => {

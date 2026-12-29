@@ -1,9 +1,10 @@
 # Update, test, publish, as in t3code-nix's update.yml. Run by the watcher
-# (workflow_dispatch), by health.yml every hour, or by hand. One real run at
-# a time; a dispatch arriving during a run waits, and GitHub keeps only the
-# newest waiting run, which is enough because every run reads upstream and
-# main afresh. A run with nothing new but held releases retries them
-# (scripts/update.ts). Every update run tests every package.
+# (workflow_dispatch), by health.yml every hour, by landed.yml when a change
+# lands on main, or by hand. One real run at a time; a dispatch arriving
+# during a run waits, and GitHub keeps only the newest waiting run, which is
+# enough because every run reads upstream and main afresh. A run with nothing
+# new but held releases retries them (scripts/update.ts). Every update run
+# tests every package.
 #
 # Jobs that run vendor programs (the test, narrow and final jobs, whose
 # checks run them in the Nix sandbox) have no secrets and read-only
@@ -21,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       attempt:
-        description: Re-dispatch count after main moved during publishing
+        description: Re-dispatch count after main moved during a run
         default: "0"
       dry_run:
         description: Record every write instead of doing it (runs this ref's scripts)
@@ -283,6 +284,7 @@ jobs:
     outputs:
       failed: ${{ steps.plan.outputs.failed }}
       legs: ${{ steps.plan.outputs.legs }}
+      moved: ${{ steps.moved.outputs.moved }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -303,16 +305,25 @@ jobs:
       - run: node scripts/ci/merge-parts.ts "$RUNNER_TEMP/results"
       - id: plan
         run: node scripts/ci/narrow.ts plan "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/results" >> "$GITHUB_OUTPUT"
+      # If main moved while the candidate was testing, skip narrowing on the
+      # stale base; reconcile re-dispatches on the new main.
+      - id: moved
+        if: steps.plan.outputs.failed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ needs.resolve.outputs.head }}
+        run: node scripts/ci/moved.ts "$BASE" >> "$GITHUB_OUTPUT"
 
   # Main alone, in the full suite's parts like the candidate, and each input
   # alone (just main with a single input). An input alone runs its
   # repository's checks and the flake-wide ones, plus any whose derivation
   # differs from main's (test.ts), and inherits main's verdicts for the rest
   # (narrow.ts). Main and nixpkgs-stable alone also get a NixOS stable leg,
-  # which decides nixpkgs-stable.
+  # which decides nixpkgs-stable. Skipped when main moved past this run's
+  # base (narrow-plan's moved step).
   narrow:
     needs: [resolve, narrow-plan]
-    if: always() && needs.narrow-plan.outputs.failed == 'true'
+    if: always() && needs.narrow-plan.outputs.failed == 'true' && needs.narrow-plan.outputs.moved != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -368,7 +379,7 @@ jobs:
 
   decide:
     needs: [resolve, narrow-plan, narrow]
-    if: always() && needs.narrow-plan.outputs.failed == 'true'
+    if: always() && needs.narrow-plan.outputs.failed == 'true' && needs.narrow-plan.outputs.moved != 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
@@ -553,9 +564,10 @@ jobs:
           retention-days: 7
 
   # Tags and GitHub Releases from main's history and trailers, in order; the
-  # Latest marker. One at a time (its own concurrency group).
+  # Latest marker. One at a time (its own concurrency group). Also starts a
+  # retry when main moved under a run that had nothing to publish.
   reconcile:
-    needs: [resolve, publish]
+    needs: [resolve, narrow-plan, publish]
     if: always() && needs.resolve.outputs.current == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -584,6 +596,20 @@ jobs:
           mkdir -p "$RUNNER_TEMP/obs"
           node scripts/ci/reconcile.ts origin/main > "$RUNNER_TEMP/obs/observations-reconcile.json"
           cat "$RUNNER_TEMP/obs/observations-reconcile.json"
+      # After the repairs, and whether or not they worked: a run that had
+      # inputs and nothing to publish, or whose publish failed (a publish that
+      # finishes re-dispatches by itself), while main moved starts again on
+      # the new main, and its main-moved observation drops the verdicts about
+      # the old one (issues.ts). What narrow-plan saw counts by itself.
+      - name: Start again if main moved
+        if: ${{ !cancelled() && needs.resolve.outputs.inputs != '' && (needs.publish.result != 'success' || needs.publish.outputs.ok != 'true') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ needs.resolve.outputs.head }}
+          MOVED: ${{ needs.narrow-plan.outputs.moved }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/obs"
+          node scripts/ci/moved.ts "$BASE" "$RUNNER_TEMP/obs/observations-moved.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: obs-artifact
         if: always()
