@@ -1,34 +1,34 @@
 {
   "repo": "designcraft",
-  "version": "0.22.0",
-  "tag": "v0.22.0",
-  "releaseId": 461866483,
+  "version": "0.23.0",
+  "tag": "v0.23.0",
+  "releaseId": 488901239,
   "manifest": {
-    "assetId": 806031615,
-    "digest": "sha256:39fb574756da35547a5482b36bea672fe3386930215f06c74f5b29bfc0660919"
+    "assetId": 905047282,
+    "digest": "sha256:44875aeaedfceda1b4200fb6d61faa249e4a984fbc720d666e3b83508f940dc3"
   },
   "signature": {
-    "assetId": 806031614,
-    "digest": "sha256:0fe292336fdd155042560b94fcb587cace133df197981428d0390135504fc1d3"
+    "assetId": 905047294,
+    "digest": "sha256:7d3bc8f57343dc3adec3552a2c8470d2a21f7ca80df2043e62e9d265840adadd"
   },
   "packages": {
     "designcraft": {
       "x86_64-linux": {
-        "url": "https://github.com/storytold/designcraft/releases/download/v0.22.0/designcraft-0.22.0-linux-x86_64.tar.gz",
-        "hash": "sha256-zvOVbLvU3xCHvIRSAOWeXEeGZqQLGCnUuWWS4Af9m6Y=",
-        "assetId": 806032539,
-        "digest": "sha256:cef3956cbbd4df1087bc845200e59e5c478666a40b1829d4b96592e007fd9ba6"
+        "url": "https://github.com/storytold/designcraft/releases/download/v0.23.0/designcraft-0.23.0-linux-x86_64.tar.gz",
+        "hash": "sha256-Vx+6rEd8q6+PTWWpoD4A0U/TVdusy9VBB8nFbe1PXBQ=",
+        "assetId": 905048770,
+        "digest": "sha256:571fbaac477cabaf8f4d65a9a03e00d14fd355dbaccbd54107c9c56ded4f5c14"
       },
       "aarch64-linux": {
-        "url": "https://github.com/storytold/designcraft/releases/download/v0.22.0/designcraft-0.22.0-linux-aarch64.tar.gz",
-        "hash": "sha256-pWDUGX4VPbzMwu1prESNt/VKL2Faox7wrkpbLOmwOgQ=",
-        "assetId": 806032002,
-        "digest": "sha256:a560d4197e153dbcccc2ed69ac448db7f54a2f615aa31ef0ae4a5b2ce9b03a04"
+        "url": "https://github.com/storytold/designcraft/releases/download/v0.23.0/designcraft-0.23.0-linux-aarch64.tar.gz",
+        "hash": "sha256-Odemvbj5g1uO2p6MH6JxZ8RiLvyBBCZa2fO/nUH9xtU=",
+        "assetId": 905047913,
+        "digest": "sha256:39d7a6bdb8f9835b8eda9e8c1fa27167c4622efc8104265ad9f3bf9d41fdc6d5"
       }
     }
   },
   "released": {
-    "at": "2026-11-28T21:18:29.000Z",
+    "at": "2026-12-20T02:06:11.000Z",
     "kind": "published"
   }
 }

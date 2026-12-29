@@ -89,8 +89,13 @@ in
     };
     vectorcraft = app "vectorcraft" {
       summary = "Draw and edit vector illustrations, SVG and PDF";
-      # File-manager thumbnails of its documents (since 0.25.1).
-      extraFiles = [ "share/thumbnailers/ai.storyteller.vectorcraft.thumbnailer" ];
+      # Its fonts, found at <binary>/../share/vectorcraft/fonts (since 0.27.0).
+      data = [ "share/vectorcraft" ];
+      # File-manager thumbnails of its documents (since 0.25.1), and the fonts.
+      extraFiles = [
+        "share/thumbnailers/ai.storyteller.vectorcraft.thumbnailer"
+        "share/vectorcraft/fonts/**"
+      ];
     };
     filmcraft = app "filmcraft" {
       summary = "Edit video, color and sound";
@@ -128,7 +133,9 @@ in
     };
     designcraft = app "designcraft" {
       summary = "Lay out magazines, books and print documents";
-      extraFiles = [ "share/thumbnailers/ai.storyteller.designcraft.thumbnailer" ];
+      extraFiles = completions "designcraft" ++ [
+        "share/thumbnailers/ai.storyteller.designcraft.thumbnailer"
+      ];
     };
     figcraft = app "figcraft" {
       summary = "Design and prototype user interfaces";
@@ -153,6 +160,7 @@ in
     };
     wordcraft = app "wordcraft" {
       summary = "Write and design documents; open and save Word files";
+      extraFiles = completions "wordcraft";
     };
     deckcraft = app "deckcraft" {
       summary = "Create and present slide decks";

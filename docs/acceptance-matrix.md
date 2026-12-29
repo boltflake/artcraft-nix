@@ -194,7 +194,9 @@ equal to GitHub's digest.
 - **pdfcraft:** finds its OCR models at `<binary>/../share/pdfcraft/models`, so the programs stay in `bin/` (wrapProgram's `bin/.<name>-wrapped`).
 - **filmcraft:** the archive's top-level `install.sh` is left out. Hardware decoding through VA-API (`libva.so.2`, `libva-drm.so.2`) and NVIDIA's NVDEC/NVENC (from `/run/opengl-driver/lib`) when present.
 - **figcraft:** also `dlopen`s `libfontconfig.so.1`. From 0.19.0 the archive also has the CLI's completions and manual pages (installed, as PhotoCraft's).
-- **vectorcraft:** from 0.25.1 the archive also has a thumbnailer, `share/thumbnailers/ai.storyteller.vectorcraft.thumbnailer` (installed, as DesignCraft's; its `TryExec` is checked against `bin/`).
+- **vectorcraft:** from 0.25.1 the archive also has a thumbnailer, `share/thumbnailers/ai.storyteller.vectorcraft.thumbnailer` (installed, as DesignCraft's; its `TryExec` is checked against `bin/`). From 0.27.0 its fonts are files of their own in `share/vectorcraft/fonts` (52 MB) instead of embedded; the programs find them at `<binary>/../share/vectorcraft`, so they stay in `bin/`, as PDFCraft's.
+- **designcraft:** from 0.23.0 the archive also has the CLI's completions and manual pages (installed, as PhotoCraft's).
+- **wordcraft:** from 0.22.0 the archive also has the CLI's completions and manual pages (installed, as PhotoCraft's).
 - **texturecraft:** from 0.7.0 the archive also has the CLI's completions and manual pages (installed, as PhotoCraft's), and its WM class is `ai.storyteller.texturecraft` (earlier releases used `texturecraft` without the prefix).
 - **materialcraft:** WM class without the `ai.storyteller.` prefix (`materialcraft`).
 - **effectcraft, soundcraft:** no bundled fonts (no OFL files).

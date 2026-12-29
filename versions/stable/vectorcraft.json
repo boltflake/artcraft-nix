@@ -1,34 +1,34 @@
 {
   "repo": "vectorcraft",
-  "version": "0.26.0",
-  "tag": "v0.26.0",
-  "releaseId": 485127661,
+  "version": "0.27.0",
+  "tag": "v0.27.0",
+  "releaseId": 489702570,
   "manifest": {
-    "assetId": 891415947,
-    "digest": "sha256:6307aaa1869798bd83812322a5b4935807e875f21a50533373a01c2cdbe935e6"
+    "assetId": 914204109,
+    "digest": "sha256:2a8f36fb689271fd8d6f345bb91b01a026561bbcb466ca45960529fcb58d3a70"
   },
   "signature": {
-    "assetId": 891415956,
-    "digest": "sha256:6129336073d6de3ecc5823acfdc825a00b1077c564675357f1cf6bd7802862f0"
+    "assetId": 914204111,
+    "digest": "sha256:e9ffa3d6d6c46b8cb09b11599b65ca6a7fee61199fcacfd06758a890ac70ded9"
   },
   "packages": {
     "vectorcraft": {
       "x86_64-linux": {
-        "url": "https://github.com/storytold/vectorcraft/releases/download/v0.26.0/vectorcraft-0.26.0-linux-x86_64.tar.gz",
-        "hash": "sha256-Rq8QVCnb95nhFQEj7RnkDFRuz+Knept5Cim3Q4zkhpE=",
-        "assetId": 891420882,
-        "digest": "sha256:46af105429dbf799e1150123ed19e40c546ecfe2a77a9b790a29b7438ce48691"
+        "url": "https://github.com/storytold/vectorcraft/releases/download/v0.27.0/vectorcraft-0.27.0-linux-x86_64.tar.gz",
+        "hash": "sha256-HRvqo2+3AcUDorSXO9nZpALzVXeba2iON1WoSDouGPc=",
+        "assetId": 914206756,
+        "digest": "sha256:1d1beaa36fb701c503a2b4973bd9d9a402f355779b6b688e3755a8483a2e18f7"
       },
       "aarch64-linux": {
-        "url": "https://github.com/storytold/vectorcraft/releases/download/v0.26.0/vectorcraft-0.26.0-linux-aarch64.tar.gz",
-        "hash": "sha256-H+DOIm/wYKaUdil1JGB3p+j3qjHdhCQaj9ga3MYEF7w=",
-        "assetId": 891417750,
-        "digest": "sha256:1fe0ce226ff060a694762975246077a7e8f7aa31dd84241a8fd81adcc60417bc"
+        "url": "https://github.com/storytold/vectorcraft/releases/download/v0.27.0/vectorcraft-0.27.0-linux-aarch64.tar.gz",
+        "hash": "sha256-GkoxlbjMjpoUGtOYdFzNQybLko1aP7ZCAOs979fhDvg=",
+        "assetId": 914205208,
+        "digest": "sha256:1a4a3195b8cc8e9a141ad398745ccd4326cb928d5a3fb64200eb3defd7e10ef8"
       }
     }
   },
   "released": {
-    "at": "2026-12-16T16:51:40.000Z",
+    "at": "2026-12-21T13:14:38.000Z",
     "kind": "published"
   }
 }
