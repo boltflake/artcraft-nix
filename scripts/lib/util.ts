@@ -1,7 +1,7 @@
 // Small helpers shared by the scripts. Node's standard library only: no npm
 // dependencies to keep up to date.
 import { createHash } from "node:crypto";
-import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess, type ExecFileSyncOptions } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -178,10 +178,12 @@ export async function allInOrder<T>(ps: Promise<T>[]): Promise<T[]> {
   return settled.map((s) => (s as PromiseFulfilledResult<T>).value);
 }
 
+/** The most output of a program that is read. */
+const MAX_OUTPUT = 256 * 1024 * 1024;
 /** Run a program; its trimmed stdout, or an exception with status, stdout
  * and stderr. */
 export function run(cmd: string, args: string[], opts: ExecFileSyncOptions = {}): string {
-  const out = execFileSync(cmd, args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024, ...opts });
+  const out = execFileSync(cmd, args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], maxBuffer: MAX_OUTPUT, ...opts });
   return out == null ? "" : String(out).trim();
 }
 export function tryRun(cmd: string, args: string[], opts: ExecFileSyncOptions = {}): { status: number; stdout: string; stderr: string; cut?: boolean } {
@@ -196,6 +198,52 @@ export function tryRun(cmd: string, args: string[], opts: ExecFileSyncOptions = 
     const cut = !!(e.code || e.signal) || typeof e.status !== "number";
     return { status, stdout: String(e.stdout ?? "").trim(), stderr, ...(cut ? { cut } : {}) };
   }
+}
+/** tryRun without holding up what runs beside it. `inherit` sends the output
+ * to this process's own instead of returning it. */
+export function tryRunAsync(cmd: string, args: string[], { timeout, inherit = false }: { timeout?: number; inherit?: boolean } = {}): Promise<ReturnType<typeof tryRun>> {
+  return new Promise((resolve) => {
+    const out: Buffer[] = [], err: Buffer[] = [];
+    // Set when the command didn't run to its own end, however it then exited.
+    let why: string | null = null;
+    const end = (code: number | null) => resolve({
+      status: code !== null && code > 0 ? code : why || code === null ? 1 : 0,
+      stdout: Buffer.concat(out).toString("utf8").trim(),
+      stderr: [Buffer.concat(err).toString("utf8").trim(), why ? `(${why})` : ""].filter(Boolean).join("\n"),
+      ...(why ? { cut: true } : {}),
+    });
+    const io = inherit ? "inherit" : "pipe";
+    let child: ChildProcess;
+    try {
+      child = spawn(cmd, args, { stdio: ["ignore", io, io] });
+    } catch (e: any) {
+      // Some spawn errors (arguments too long) are thrown, not emitted.
+      why = e.message;
+      return end(null);
+    }
+    // Its pipes too: a process it left behind may still hold them.
+    const stop = (reason: string) => {
+      why ??= reason;
+      child.kill();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    };
+    const timer = timeout ? setTimeout(() => stop(`timed out after ${timeout} ms`), timeout) : undefined;
+    // Both streams together, as execFileSync counts it.
+    let size = 0;
+    for (const [stream, chunks] of [[child.stdout, out], [child.stderr, err]] as const) {
+      stream?.on("data", (d: Buffer) => {
+        if ((size += d.length) <= MAX_OUTPUT) return void chunks.push(d);
+        stop(`more than ${MAX_OUTPUT} bytes of output`);
+      });
+    }
+    child.on("error", (e) => { why ??= e.message; });
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      why ??= signal;
+      end(code);
+    });
+  });
 }
 export const git = (...args: string[]) => run("git", args);
 

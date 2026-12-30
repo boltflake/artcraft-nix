@@ -17,7 +17,8 @@ import { apply, heldReleases, incompleteReason, metaOf, packagesFor, precedence 
 import { ALLOWED_ACTIONS } from "../scripts/ci/automerge.ts";
 import { hasMoved, MAX_ATTEMPTS, restart } from "../scripts/ci/moved.ts";
 import { assess } from "../scripts/ci/health.ts";
-import { inHalf, regressions, runGroups, type StableNix } from "../scripts/ci/stable.ts";
+import { equivalence, inHalf, regressions, runGroups, type StableNix } from "../scripts/ci/stable.ts";
+import { tryRunAsync } from "../scripts/lib/util.ts";
 import { SOURCES } from "../shared/sources.ts";
 import { Fake } from "./fake-gh.ts";
 
@@ -585,26 +586,26 @@ test("stable halves: every check in exactly one, a repository's together, both w
   assert.equal(stableHalf("module-eval"), stableHalf("font-catalogue"));
 });
 
-test("runGroups: both groups in one build, each with its own verdict; a failed smoke is rerun", () => {
+test("runGroups: both groups in one build, each with its own verdict; a failed smoke is rerun", async () => {
   // figcraft's next pin fails; the smoke left no output in stable.
   const suite = (p: string, drv: string) => ({ [`${p}module-eval`]: { out: "/o/module", drv: "/d/module" }, [`${p}figcraft-version`]: { out: `/o/${drv}`, drv: `/d/${drv}` } });
   const smoke = { "stable-figcraft-smoke": { out: "/o/smoke", drv: "/d/smoke" }, "stable-figcraft-smoke-run": { out: "/o/run", drv: "/d/run" } };
   const groups = { stable: { ...suite("stable-", "old"), ...smoke }, next: suite("stable-next-", "new") };
   const built: string[][] = [];
   const run = (over: Partial<StableNix> = {}) => runGroups("/src", "branch", "x86_64-linux", ["stable", "next"], null, undefined, {
-    evaluate: () => groups, build: (cs) => { built.push(drvInstallables(cs)); return false; }, valid: (p) => p !== "/o/new", forget: () => {}, ...over });
-  const [stable, next] = run();
+    evaluate: async () => groups, build: async (cs) => { built.push(drvInstallables(cs)); return false; }, valid: (p) => p !== "/o/new", forget: () => {}, ...over });
+  const [stable, next] = await run();
   assert.deepEqual(built[0].filter((d) => d === "/d/module^*").length, 1, "shared: built once");
   assert.deepEqual(built[1], ["/d/new^*"]);
   assert.deepEqual([stable.complete, stable.failed], [true, []]);
   assert.deepEqual([next.complete, next.failed], [true, ["stable-next-figcraft-version"]]);
   const forgot: string[] = [];
-  const [failed] = run({ valid: (p) => p !== "/o/smoke", forget: (p) => forgot.push(p) });
+  const [failed] = await run({ valid: (p) => p !== "/o/smoke", forget: (p) => forgot.push(p) });
   assert.deepEqual([failed.complete, failed.failed, forgot], [true, ["stable-figcraft-smoke"], ["/o/run"]]);
-  const noRun = run({ valid: (p) => !["/o/smoke", "/o/run"].includes(p) });
+  const noRun = await run({ valid: (p) => !["/o/smoke", "/o/run"].includes(p) });
   assert.deepEqual(noRun.map((r) => [r.complete, r.failed]), [[false, []], [true, []]]);
-  assert.deepEqual(run({ build: () => true, valid: (p) => p !== "/o/new" }).map((r) => r.complete), [true, false], "cut short");
-  assert.deepEqual(run({ evaluate: () => null }).map((r) => r.complete), [false, false]);
+  assert.deepEqual((await run({ build: async () => true, valid: (p) => p !== "/o/new" })).map((r) => r.complete), [true, false], "cut short");
+  assert.deepEqual((await run({ evaluate: async () => null })).map((r) => r.complete), [false, false]);
 });
 
 test("runSuite: an update run evaluates the branch-only checks, without building or reporting them", () => {
@@ -617,13 +618,13 @@ test("runSuite: an update run evaluates the branch-only checks, without building
   assert.equal(runSuite("candidate", "x86_64-linux", "flake", { ...nix, evaluate: (_s, _rev, only) => (only!.includes("nix-lint") ? null : checks) }).result.complete, false);
 });
 
-test("runGroups: a half asks each group for its own names; one group's evaluation error leaves the other's verdict", () => {
+test("runGroups: a half asks each group for its own names; one group's evaluation error leaves the other's verdict", async () => {
   const suites: any = {
     stableChecks: Object.fromEntries(ALL_CHECKS.map((c) => [`stable-${c}`, { out: `/o/${c}`, drv: `/d/${c}` }])),
     stableNextChecks: Object.fromEntries(ALL_CHECKS.map((c) => [`stable-next-${c}`, { out: `/n/${c}`, drv: `/e/${c}` }])),
   };
   // As Nix would: each group's attribute, with the names asked of it.
-  const evaluate = (broken: string | null) => (_src: string, _attr: string, apply?: string) => {
+  const evaluate = (broken: string | null) => async (_src: string, _attr: string, apply?: string) => {
     const parts = [...apply!.matchAll(/(stable|next) = \((.*?)\) ci\.(\w+);/g)];
     assert.ok(parts.length > 0);
     if (parts.some((p) => p[3] === broken)) return null;
@@ -635,21 +636,111 @@ test("runGroups: a half asks each group for its own names; one group's evaluatio
   };
   for (const half of STABLE_HALVES) {
     const old = ALL_CHECKS.find((c) => c.endsWith("-version") && stableHalf(c) === half)!;
-    const run = (broken: string | null) => {
+    const run = async (broken: string | null) => {
       const built = new Set<string>();
-      const rs = runGroups("/src", "branch", "x86_64-linux", ["stable", "next"], null, half, { evaluate: evaluate(broken),
-        build: (cs) => { for (const d of drvInstallables(cs)) built.add(d); return false; }, valid: (p) => p !== `/o/${old}`, forget: () => {} });
+      const rs = await runGroups("/src", "branch", "x86_64-linux", ["stable", "next"], null, half, { evaluate: evaluate(broken),
+        build: async (cs) => { for (const d of drvInstallables(cs)) built.add(d); return false; }, valid: (p) => p !== `/o/${old}`, forget: () => {} });
       return { rs, built };
     };
     const mine = ALL_CHECKS.filter((c) => !c.endsWith("-run") && stableHalf(c) === half);
-    const whole = run(null);
+    const whole = await run(null);
     assert.deepEqual([...whole.built].sort(), mine.flatMap((c) => [`/d/${c}^*`, `/e/${c}^*`]).sort());
     assert.deepEqual(whole.rs.map((r) => [r.group, r.half, r.complete, r.failed]), [["stable", half, true, [`stable-${old}`]], ["next", half, true, []]]);
-    const { rs } = run("stableNextChecks");
+    const { rs } = await run("stableNextChecks");
     assert.deepEqual(rs.map((r) => [r.group, r.complete, r.failed]), [["stable", true, [`stable-${old}`]], ["next", false, []]]);
     // So a failure the parent shares isn't put on the branch.
     assert.deepEqual(regressions(whole.rs[0], rs[0]), []);
   }
+});
+
+test("runGroups: `beside` starts with the build, on its evaluation; a rerun waits for it", async () => {
+  const next = { "stable-next-a": { out: "/o/a", drv: "/d/a" } };
+  const run = async (valid: boolean) => {
+    const log: string[] = [];
+    const finish: (() => void)[] = [];
+    await runGroups("/src", "candidate", "x86_64-linux", ["next"], null, undefined, {
+      evaluate: async () => { log.push("evaluate"); return { next }; },
+      build: async (cs) => { log.push(`build ${cs.length}`); await new Promise((r) => setTimeout(r, 5)); log.push("built"); finish.forEach((f) => f()); return false; },
+      valid: () => valid, forget: () => {},
+    }, async (byGroup) => {
+      assert.equal(byGroup.next, next);
+      log.push("beside");
+      await new Promise<void>((r) => finish.push(r));
+      await new Promise((r) => setTimeout(r, 5));
+      log.push("beside done");
+    });
+    return log;
+  };
+  assert.deepEqual((await run(true)).slice(0, 4), ["evaluate", "build 1", "beside", "built"]);
+  assert.deepEqual((await run(false)).slice(0, 6), ["evaluate", "build 1", "beside", "built", "beside done", "build 1"]);
+  let called = false;
+  const [r] = await runGroups("/src", "candidate", "x86_64-linux", ["next"], null, undefined,
+    { evaluate: async () => null, build: async () => false, valid: () => true, forget: () => {} }, async () => { called = true; });
+  assert.deepEqual([r.complete, called], [false, false], "nothing evaluated: nothing to judge");
+});
+
+test("equivalence: judged on the build's stable-next evaluation, one evaluation at a time; an evaluation error is no verdict", async () => {
+  const { dir, g } = candidateRepo();
+  mkdirSync(join(dir, "versions", "stable"));
+  for (const s of SOURCES) execFileSync("cp", [join(dir, "versions", `${s.repo}.json`), join(dir, "versions", "stable")]);
+  g("add", "-A");
+  const same = g("write-tree");
+  const photo = join(dir, "versions", "stable", "photocraft.json");
+  writeFileSync(photo, JSON.stringify({ ...JSON.parse(readFileSync(photo, "utf8")), version: "0.0.1" }));
+  g("add", "-A");
+  const behind = g("write-tree");
+  const c = (drv: string) => ({ out: `/o/${drv}`, drv: `/d/${drv}` });
+  const next = { "stable-next-a": c("a"), "stable-next-b": c("b") };
+  const good = { before: { x: c("x") }, after: { x: c("x") }, stable: { "stable-a": c("a"), "stable-b": c("b") } };
+  const judge = async (tree: string, over: Record<string, any> = {}) => {
+    const asked: string[] = [];
+    let running = 0;
+    const eq = await equivalence(tree, "/tested", "x86_64-linux", next, { evaluate: async (src, attr) => {
+      const what = attr.endsWith(".ci.stableChecks") ? "stable" : src === "/tested" ? "before" : "after";
+      assert.ok(what !== "before" || attr === "checks.x86_64-linux");
+      if (src !== "/tested") assert.equal(readFileSync(join(src, "versions/stable/photocraft.json"), "utf8"), readFileSync(join(src, "versions/photocraft.json"), "utf8"), "the moved tree");
+      asked.push(what);
+      assert.equal(++running, 1);
+      await new Promise((r) => setTimeout(r, 1));
+      running--;
+      return { ...good, ...over }[what];
+    } });
+    return { ...eq, asked };
+  };
+  const old = process.cwd();
+  process.chdir(dir);
+  try {
+    const at = await judge(same);
+    assert.deepEqual([at.equivalent, at.asked], [true, []]);
+    const ok = await judge(behind);
+    assert.deepEqual([ok.equivalent, ok.unknown, ok.asked], [true, undefined, ["before", "after", "stable"]]);
+    const changed = await judge(behind, { after: { x: c("y") } });
+    assert.deepEqual([changed.equivalent, changed.unknown, changed.why], [false, undefined, "moving the snapshot changes default checks: x"]);
+    for (const [stable, differ] of [[{ "stable-a": c("a"), "stable-b": c("z") }, "b"], [{ "stable-a": c("a") }, "b"], [{ ...good.stable, "stable-c": c("c") }, "c"]] as const) {
+      const r = await judge(behind, { stable });
+      assert.deepEqual([r.equivalent, r.unknown], [false, undefined]);
+      assert.ok(r.why.endsWith(`: ${differ}`), r.why);
+    }
+    for (const broken of ["before", "after", "stable"]) {
+      const r = await judge(behind, { [broken]: null });
+      assert.deepEqual([r.equivalent, r.unknown], [false, true], broken);
+    }
+  } finally { process.chdir(old); }
+});
+
+test("tryRunAsync: as tryRun, a command that didn't run to its own end is cut", async () => {
+  assert.deepEqual(await tryRunAsync("sh", ["-c", "echo out; echo err >&2"]), { status: 0, stdout: "out", stderr: "err" });
+  assert.deepEqual(await tryRunAsync("sh", ["-c", "echo err >&2; exit 3"]), { status: 3, stdout: "", stderr: "err" });
+  const cut = async (cmd: string, args: string[], timeout?: number) => { const r = await tryRunAsync(cmd, args, { timeout }); return [r.status !== 0, r.cut]; };
+  assert.deepEqual(await cut("/nonexistent", []), [true, true]);
+  assert.deepEqual(await cut("sh", ["-c", "x".repeat(4 << 20)]), [true, true], "arguments too long");
+  assert.deepEqual(await cut("sh", ["-c", "kill -9 $$"]), [true, true]);
+  assert.deepEqual(await cut("sh", ["-c", "head -c 140000000 /dev/zero; head -c 140000000 /dev/zero >&2"]), [true, true], "too much output");
+  const started = Date.now();
+  for (const then of ["wait", "exit 0"]) assert.deepEqual(await cut("sh", ["-c", `sleep 20 & ${then}`], 200), [true, true], "a process left behind");
+  assert.ok(Date.now() - started < 10_000);
+  // As Nix may: ended by the timeout, with an exit status of its own.
+  assert.deepEqual(await cut(process.execPath, ["-e", "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000)"], 1000), [true, true]);
 });
 
 test("branch CI: `tested` needs every other job, and reads every part and half the matrices run", () => {

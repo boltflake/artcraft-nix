@@ -22,7 +22,8 @@
 // the moved tree's stable checks are exactly the stable-next checks just
 // built (same names, same derivations). Only then may publish move the
 // snapshot (--move-json: stable-next passed, complete and equivalent, on both
-// systems).
+// systems). Its evaluations run beside the build, one at a time: each takes a
+// core and some 2.5 GB.
 //
 // With --parent (branch CI), `branch` lists the failures this commit
 // introduces: those the parent's tree passes (or, when the parent's result is
@@ -32,7 +33,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { movedTree } from "../lib/snapshot.ts";
 import { partArg, STABLE_HALVES, stableHalf, type StableHalf } from "../lib/parts.ts";
-import { SYSTEMS, tryRun, writeJson } from "../lib/util.ts";
+import { SYSTEMS, tryRun, tryRunAsync, writeJson } from "../lib/util.ts";
 import { CHECKS_APPLY, checksApply, drvInstallables, type Check } from "./test.ts";
 
 export type Group = "stable" | "next";
@@ -55,8 +56,8 @@ export function unpack(tree: string): string {
 const GROUPS: Group[] = ["stable", "next"];
 const attrOf = (group: Group) => (group === "stable" ? "stableChecks" : "stableNextChecks");
 const prefixOf = (group: Group) => (group === "stable" ? "stable-" : "stable-next-");
-export function evaluate(src: string, _system: string, attr: string, apply = CHECKS_APPLY): any {
-  const e = tryRun("nix", ["eval", "--json", `path:${src}#${attr}`, "--apply", apply], { timeout: 20 * 60_000 });
+export async function evaluate(src: string, attr: string, apply = CHECKS_APPLY): Promise<any> {
+  const e = await tryRunAsync("nix", ["eval", "--json", `path:${src}#${attr}`, "--apply", apply], { timeout: 20 * 60_000 });
   if (e.status !== 0) {
     console.error(e.stderr);
     return null;
@@ -70,49 +71,58 @@ export const inHalf = (group: Group, names: string[], half: StableHalf) =>
   names.filter((n) => !n.endsWith("-run") && stableHalf(n.slice(prefixOf(group).length)) === half);
 
 export interface StableNix {
-  evaluate(src: string, attr: string, apply?: string): any;
+  evaluate(src: string, attr: string, apply?: string): Promise<any>;
   /** True when the build was cut short (see test.ts). */
-  build(checks: Check[]): boolean;
+  build(checks: Check[]): Promise<boolean>;
   valid(path: string): boolean;
   forget(path: string): void;
 }
 const nix: StableNix = {
-  evaluate: (src, attr, apply) => evaluate(src, "", attr, apply),
-  build: (checks) => !!checks.length && !!tryRun("nix", ["build", "--keep-going", "--no-link", "-L", ...drvInstallables(checks)],
-    { stdio: ["ignore", "inherit", "inherit"], timeout: 40 * 60_000 }).cut,
+  evaluate,
+  build: async (checks) => !!checks.length && !!(await tryRunAsync("nix", ["build", "--keep-going", "--no-link", "-L", ...drvInstallables(checks)],
+    { inherit: true, timeout: 40 * 60_000 })).cut,
   valid: (p) => tryRun("nix-store", ["--check-validity", p]).status === 0,
   forget: (p) => { tryRun("nix-store", ["--delete", p]); },
 };
 
 /** Evaluate and build the groups' checks (a half's, when given) in one
  * build, and give each group its own result. When they don't evaluate
- * together, each runs alone: one group's error is never another's. */
-export function runGroups(src: string, set: string, system: string, groups: Group[], out: string | null = null, half?: StableHalf, n: StableNix = nix): StableResult[] {
+ * together, each runs alone: one group's error is never another's.
+ * `beside` is given the evaluated groups as their build starts. */
+export async function runGroups(src: string, set: string, system: string, groups: Group[], out: string | null = null, half?: StableHalf, n: StableNix = nix,
+  beside?: (byGroup: Record<Group, Record<string, Check>>) => Promise<unknown>): Promise<StableResult[]> {
   const id = (group: Group) => ({ set, system, group, ...(half ? { half } : {}) });
-  const unevaluated = (): StableResult[] => groups.length > 1
-    ? groups.flatMap((g) => runGroups(src, set, system, [g], out, half, n))
-    : groups.map((group) => ({ ...id(group), complete: false, failed: [] }));
+  const unevaluated = async (): Promise<StableResult[]> => {
+    if (groups.length === 1) return [{ ...id(groups[0]), complete: false, failed: [] }];
+    const alone: StableResult[] = [];
+    for (const g of groups) alone.push(...await runGroups(src, set, system, [g], out, half, n, beside));
+    return alone;
+  };
   const attr = `legacyPackages.${system}.ci`;
   const each = (apply: (g: Group) => string) => `ci: { ${groups.map((g) => `${g} = (${apply(g)}) ci.${attrOf(g)};`).join(" ")} }`;
   // Only the names, then only this half's checks: the module's evaluation
   // takes most of a suite's.
   const only: Partial<Record<Group, string[]>> = {};
   if (half) {
-    const all: Record<Group, string[]> | null = n.evaluate(src, attr, each(() => "builtins.attrNames"));
+    const all: Record<Group, string[]> | null = await n.evaluate(src, attr, each(() => "builtins.attrNames"));
     if (!all) return unevaluated();
     for (const g of groups) only[g] = inHalf(g, all[g], half);
   }
-  const byGroup: Record<Group, Record<string, Check>> | null = n.evaluate(src, attr, each((g) => (only[g] ? checksApply(only[g]) : CHECKS_APPLY)));
+  const byGroup: Record<Group, Record<string, Check>> | null = await n.evaluate(src, attr, each((g) => (only[g] ? checksApply(only[g]) : CHECKS_APPLY)));
   if (!byGroup) return unevaluated();
   const checks: Record<string, Check> = Object.assign({}, ...groups.map((g) => byGroup[g]));
   const names = Object.keys(checks).filter((c) => !c.endsWith("-run")).sort();
-  n.build(names.map((c) => checks[c]));
+  const building = n.build(names.map((c) => checks[c]));
+  const meanwhile = beside?.(byGroup);
+  await building;
   // Once more, rerunning a failed smoke itself (see test.ts).
   const missing = names.filter((c) => !n.valid(checks[c].out));
+  // The rerun has the machine to itself.
+  if (missing.length) await meanwhile;
   for (const c of missing) if (checks[`${c}-run`] && n.valid(checks[`${c}-run`].out)) n.forget(checks[`${c}-run`].out);
   // A build cut short (a timeout, a signal) leaves no verdict on what it
   // didn't build: incomplete, never failed.
-  const cut = n.build(missing.map((c) => checks[c]));
+  const cut = await n.build(missing.map((c) => checks[c]));
   const failedNow = names.filter((c) => !n.valid(checks[c].out));
   const incomplete = new Set(failedNow.filter((c) => cut || (checks[`${c}-run`] && !n.valid(checks[`${c}-run`].out))));
   return groups.map((group) => {
@@ -130,8 +140,10 @@ export function runGroups(src: string, set: string, system: string, groups: Grou
   });
 }
 
-/** The equivalence step (see the top). */
-export function equivalence(tree: string, testedSrc: string, system: string): { equivalent: boolean; why: string; unknown?: boolean } {
+export interface Equivalence { equivalent: boolean; why: string; unknown?: boolean }
+/** The equivalence step (see the top); `next` is the stable-next checks as
+ * evaluated for their build. */
+export async function equivalence(tree: string, testedSrc: string, system: string, next: Record<string, Check>, n: Pick<StableNix, "evaluate"> = nix): Promise<Equivalence> {
   let moved: string;
   try {
     moved = movedTree(tree);
@@ -141,17 +153,16 @@ export function equivalence(tree: string, testedSrc: string, system: string): { 
   if (moved === tree) return { equivalent: true, why: "the snapshot already equals the tree's pins" };
   const movedSrc = unpack(moved);
   try {
-    const before = evaluate(testedSrc, system, `checks.${system}`);
-    const after = evaluate(movedSrc, system, `checks.${system}`);
+    const before = await n.evaluate(testedSrc, `checks.${system}`);
+    const after = await n.evaluate(movedSrc, `checks.${system}`);
     if (!before || !after) return { equivalent: false, why: "the default checks didn't evaluate", unknown: true };
-    const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((n) => before[n]?.drv !== after[n]?.drv);
+    const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((c) => before[c]?.drv !== after[c]?.drv);
     if (changed.length) return { equivalent: false, why: `moving the snapshot changes default checks: ${changed.join(", ")}` };
-    const next = evaluate(testedSrc, system, `legacyPackages.${system}.ci.stableNextChecks`);
-    const stable = evaluate(movedSrc, system, `legacyPackages.${system}.ci.stableChecks`);
-    if (!next || !stable) return { equivalent: false, why: "the stable checks didn't evaluate", unknown: true };
-    const bare = (o: Record<string, Check>, prefix: string) => new Map(Object.entries(o).map(([n, c]) => [n.slice(prefix.length), c.drv]));
+    const stable = await n.evaluate(movedSrc, `legacyPackages.${system}.ci.stableChecks`);
+    if (!stable) return { equivalent: false, why: "the stable checks didn't evaluate", unknown: true };
+    const bare = (o: Record<string, Check>, prefix: string) => new Map(Object.entries(o).map(([name, c]) => [name.slice(prefix.length), c.drv]));
     const a = bare(next, "stable-next-"), b = bare(stable, "stable-");
-    const differ = [...new Set([...a.keys(), ...b.keys()])].filter((n) => a.get(n) !== b.get(n));
+    const differ = [...new Set([...a.keys(), ...b.keys()])].filter((c) => a.get(c) !== b.get(c));
     return differ.length
       ? { equivalent: false, why: `the moved snapshot's stable checks aren't the tested stable-next ones: ${differ.join(", ")}` }
       : { equivalent: true, why: "moving the snapshot changes no default check, and gives exactly the tested stable-next checks" };
@@ -216,18 +227,27 @@ if (import.meta.main) {
   const parent = argv.find((a) => a.startsWith("--parent="))?.slice(9);
   const src = unpack(tree);
   let code = 1;
+  // Stays null when the stable-next checks don't evaluate.
+  const step: { equivalence: Promise<Equivalence> | null } = { equivalence: null };
+  const beside = groups.includes("next") && set !== "branch"
+    ? (byGroup: Record<Group, Record<string, Check>>) => {
+      step.equivalence = equivalence(tree, src, system, byGroup.next);
+      // Its error is thrown where it's awaited, never mid-build.
+      return step.equivalence.catch(() => {});
+    }
+    : undefined;
   try {
-    const ours: StableResult[] = runGroups(src, set, system, groups, out, half).map((r) => ({ ...r, tree }));
+    const ours: StableResult[] = (await runGroups(src, set, system, groups, out, half, nix, beside)).map((r) => ({ ...r, tree }));
     let theirs: StableResult[] | null = null;
     const compare = ours.filter((r) => r.failed.length || !r.complete).map((r) => r.group);
     if (parent && compare.length) {
       const psrc = unpack(parent);
-      try { theirs = runGroups(psrc, "parent", system, compare, null, half); } finally { rmSync(psrc, { recursive: true, force: true }); }
+      try { theirs = await runGroups(psrc, "parent", system, compare, null, half); } finally { rmSync(psrc, { recursive: true, force: true }); }
     }
     for (const r of ours) {
       const { group } = r;
       if (group === "next" && set !== "branch") {
-        const eq = equivalence(tree, src, system);
+        const eq = await step.equivalence ?? { equivalent: false, why: "the stable checks didn't evaluate", unknown: true };
         r.equivalent = eq.equivalent;
         r.equivalence = eq.why;
         if (eq.unknown) r.equivalenceUnknown = true;
@@ -238,6 +258,7 @@ if (import.meta.main) {
     }
     code = ours.every((r) => r.complete) ? 0 : 1;
   } finally {
+    await step.equivalence?.catch(() => {});
     rmSync(src, { recursive: true, force: true });
   }
   process.exit(code);
