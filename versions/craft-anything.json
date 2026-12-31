@@ -1,34 +1,34 @@
 {
   "repo": "craft-anything",
-  "version": "0.7.0",
-  "tag": "v0.7.0",
-  "releaseId": 474071964,
+  "version": "0.8.0",
+  "tag": "v0.8.0",
+  "releaseId": 505704813,
   "manifest": {
-    "assetId": 851456823,
-    "digest": "sha256:541d8f855f8806a9a483cbe3f2cb47fbd1496e4e48f2e80cf53e976fd1b71eba"
+    "assetId": 979575230,
+    "digest": "sha256:4f66db268b39843126234eb164d04488abb9709a1876752561870f6d7cc14ca6"
   },
   "signature": {
-    "assetId": 851456822,
-    "digest": "sha256:0da1aa5a59976c0315de85cf3eb356696b37f69979615d91b5348d9731c03965"
+    "assetId": 979575236,
+    "digest": "sha256:78a33840203b65d07593b47ef40f704cbf014be5c32678a50171d5846619be89"
   },
   "packages": {
     "craft-anything": {
       "x86_64-linux": {
-        "url": "https://github.com/storytold/craft-anything/releases/download/v0.7.0/craft-anything-0.7.0-linux-x86_64.tar.gz",
-        "hash": "sha256-hB6ZZxZt+DQT8DZCw2dxb9Pw8BddWz3IYX1eeVArnfU=",
-        "assetId": 851458057,
-        "digest": "sha256:841e9967166df83413f03642c367716fd3f0f0175d5b3dc8617d5e79502b9df5"
+        "url": "https://github.com/storytold/craft-anything/releases/download/v0.8.0/craft-anything-0.8.0-linux-x86_64.tar.gz",
+        "hash": "sha256-iN7o537MVyg8ohj8Kud6dAxFF/YmnuYPVmQyA41+/pk=",
+        "assetId": 979578637,
+        "digest": "sha256:88dee8e77ecc57283ca218fc2ae77a740c4517f6269ee60f566432038d7efe99"
       },
       "aarch64-linux": {
-        "url": "https://github.com/storytold/craft-anything/releases/download/v0.7.0/craft-anything-0.7.0-linux-aarch64.tar.gz",
-        "hash": "sha256-ZXjpKgdJ3e8oqX6sk/elLXPoWZkys0ycCgsMkaPQxqk=",
-        "assetId": 851457320,
-        "digest": "sha256:6578e92a0749ddef28a97eac93f7a52d73e8599932b34c9c0a0b0c91a3d0c6a9"
+        "url": "https://github.com/storytold/craft-anything/releases/download/v0.8.0/craft-anything-0.8.0-linux-aarch64.tar.gz",
+        "hash": "sha256-RomQgzMBGaqVT4vVyAu8fi6jyC4eZk/1tno1XWyiRaI=",
+        "assetId": 979576818,
+        "digest": "sha256:46899083330119aa954f8bd5c80bbc7e2ea3c82e1e664ff5b67a355d6ca245a2"
       }
     }
   },
   "released": {
-    "at": "2026-12-08T17:40:00.000Z",
+    "at": "2026-12-31T18:30:28.000Z",
     "kind": "published"
   }
 }
