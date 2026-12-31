@@ -10,16 +10,35 @@
 let
   # A program the doctor counts as artcraft-nix's (in the store, setting the
   # managed-update variables), and one from another Nix package.
-  fakeOurs = runCommand "fake-artcraft-photocraft" { } ''
-    mkdir -p $out/bin
-    printf '#!${stdenv.shell}\nexport CRAFT_UPDATE_MANAGED_BY=Nix\n' > $out/bin/photocraft
-    chmod +x $out/bin/photocraft
-  '';
-  # artcraft-nix's figcraft-server alone (a companion, no desktop app).
-  fakeServer = runCommand "fake-artcraft-figcraft-server" { } ''
-    mkdir -p $out/bin
-    printf '#!${stdenv.shell}\nexport CRAFT_UPDATE_MANAGED_BY=Nix\n' > $out/bin/figcraft-server
-    chmod +x $out/bin/figcraft-server
+  fakePackage =
+    name: bins:
+    runCommand "fake-artcraft-${name}"
+      {
+        version = "1.0";
+        passthru = { inherit bins; };
+      }
+      ''
+        mkdir -p $out/bin
+        for b in ${toString bins}; do
+          printf '#!${stdenv.shell}\nexport CRAFT_UPDATE_MANAGED_BY=Nix\n' > $out/bin/$b
+          chmod +x $out/bin/$b
+        done
+      '';
+  fakeOurs = fakePackage "photocraft" [ "photocraft" ];
+  fakeServer = fakePackage "figcraft-server" [ "figcraft-server" ];
+  # Give the doctor both wrappers' store paths, as for a matching build.
+  pdfPackages = {
+    pdfcraft = fakePackage "pdfcraft" [
+      "pdfcraft"
+      "pdfcraft-cli"
+    ];
+    pdfcraft-cli = fakePackage "pdfcraft-cli" [ "pdfcraft-cli" ];
+  };
+  pdfDoctor = doctor.override { packages = pdfPackages; };
+  # Another build of the desktop app, which only its store name identifies.
+  oldPdf = runCommand "pdfcraft-0.9" { } ''
+    mkdir -p $out
+    cp -r ${pdfPackages.pdfcraft}/bin $out/bin
   '';
   fakeOther = runCommand "fake-nixpkgs-photocraft" { } ''
     mkdir -p $out/bin
@@ -54,6 +73,7 @@ runCommand "doctor-scenarios" { } ''
     [ "$got" = "$want" ] || { echo "$name: exit $got, expected $want"; exit 1; }
   }
   has() { grep -qF -- "$1" $w/out || { echo "missing: $1"; exit 1; }; }
+  once() { [ "$(grep -cF -- "$1" $w/out)" = 1 ] || { echo "expected one line with: $1"; exit 1; }; }
   hasnt() { if grep -qF -- "$1" $w/out; then echo "unexpected: $1"; exit 1; fi; }
 
   # A clean NixOS with artcraft-nix's PhotoCraft.
@@ -276,6 +296,64 @@ runCommand "doctor-scenarios" { } ''
   run no-apps 1
   has "no ArtCraft app is on PATH"
   hasnt "only the headless companions are installed"
+
+  # PdfCraft and its companion both ship pdfcraft-cli. Only the wrapper
+  # first on PATH should be named, even when both are installed.
+  (
+    doctor=${pdfDoctor}/bin/artcraft-nix
+    desktop=${pdfPackages.pdfcraft}/bin
+    cli=${pdfPackages.pdfcraft-cli}/bin
+    # No drivers and no portal: problems for the desktop app alone.
+    bare() {
+      reset
+      rm -rf $w/root/run/opengl-driver
+      printf '#!${stdenv.shell}\nexit 1\n' > $w/stubs/dbus-send
+    }
+    bare
+    path="$w/stubs:$cli"
+    run pdf-cli-only 0
+    once "pdfcraft-cli"
+    has "ok: pdfcraft-cli: artcraft-nix's (pdfcraft-cli 1.0)"
+    has "note: no /run/opengl-driver"
+    has "note: no desktop portal"
+
+    pdfDesktop() {
+      path="$w/stubs:$2"
+      run "$1" 1
+      once "ok: pdfcraft:"
+      has "ok: pdfcraft: artcraft-nix's (pdfcraft 1.0)"
+      once "pdfcraft-cli"
+      has "ok: pdfcraft-cli: artcraft-nix's ($3 1.0)"
+      has "PROBLEM: no /run/opengl-driver"
+      has "PROBLEM: no desktop portal"
+    }
+    pdfDesktop pdf-desktop-only "$desktop" pdfcraft
+    pdfDesktop pdf-desktop-first "$desktop:$cli" pdfcraft
+    pdfDesktop pdf-cli-first "$cli:$desktop" pdfcraft-cli
+    path="$w/stubs:${oldPdf}/bin"
+    run pdf-other-build 1
+    has "ok: pdfcraft-cli: artcraft-nix's (pdfcraft-0.9; this doctor knows pdfcraft 1.0)"
+
+    # An unknown pdfcraft-cli alone counts as the headless companion.
+    bare
+    cp ${fakeOther}/bin/photocraft $w/local/pdfcraft-cli
+    path="$w/stubs:$w/local"
+    run pdf-foreign 0
+    once "pdfcraft-cli"
+    has "note: pdfcraft-cli at $w/local/pdfcraft-cli is not from Nix"
+    has "note: no /run/opengl-driver"
+    path="$path:$cli"
+    run pdf-shadowed 1
+    once "pdfcraft-cli"
+    has "it hides artcraft-nix's at $cli/pdfcraft-cli"
+
+    rm $w/root/etc/NIXOS
+    mkdir -p $w/root/usr/bin
+    touch $w/root/usr/bin/pdfcraft-cli
+    path="$w/stubs"
+    run pdf-usr-bin 1
+    once "PROBLEM: $w/root/usr/bin/pdfcraft-cli is installed outside Nix"
+  )
 
   # The analytics block: complete (the module's marker says it was asked for).
   reset

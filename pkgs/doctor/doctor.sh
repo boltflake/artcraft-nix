@@ -52,48 +52,73 @@ ours() {
   grep -qs 'CRAFT_UPDATE_MANAGED_BY' "$1"
 }
 
-section "The apps on PATH"
-installed=0 desktop=0
+# A program can come from more than one package. Keep declaration order
+# for both PATH and /usr/bin, and all possible providers for each program.
+programs=()
+declare -A providers=() stores=() versions=()
 while read -r name version store bins; do
   [ -n "$name" ] || continue
+  stores[$name]=$store
+  versions[$name]=$version
   for b in $bins; do
-    mapfile -t found < <(onPath "$b")
-    [ ${#found[@]} -gt 0 ] || continue
-    installed=$((installed + 1))
-    [[ " $COMPANIONS " == *" $name "* ]] || desktop=1
-    first=${found[0]#*$'\t'}
-    shown=${found[0]%%$'\t'*}
-    if ours "$first"; then
-      v=${first#/nix/store/*-}
-      v=${v%%/*}
-      if [ "$first" = "$store/bin/$b" ]; then
-        ok "$b: artcraft-nix's ($name $version)"
-      else
-        ok "$b: artcraft-nix's (${v}; this doctor knows $name $version)"
-      fi
-    else
-      shadowed=
-      for extra in "${found[@]:1}"; do ours "${extra#*$'\t'}" && shadowed=${extra%%$'\t'*}; done
-      case $first in
-        /nix/store/*) what="another Nix package's (nixpkgs packages some of the apps too)" ;;
-        *) what="not from Nix (a deb, rpm, AppImage or manual install)" ;;
-      esac
-      if [ -n "$shadowed" ]; then
-        problem "$b at $shown is $what, and it hides artcraft-nix's at $shadowed ($first)" \
-          "remove that copy, or put artcraft-nix's first on PATH (the overlay replaces nixpkgs' for you)"
-      else
-        note "$b at $shown is $what, not artcraft-nix's ($first)"
-      fi
-    fi
-    for extra in "${found[@]:1}"; do
-      p=${extra#*$'\t'}
-      ours "$p" || note "$b: another copy further down PATH, at ${extra%%$'\t'*} ($p)"
-    done
+    [[ -v providers[$b] ]] || programs+=("$b")
+    providers[$b]+=" $name"
   done
 done <<< "$PACKAGES"
+
+section "The apps on PATH"
+installed=0 desktop=0
+for b in "${programs[@]}"; do
+  mapfile -t found < <(onPath "$b")
+  [ ${#found[@]} -gt 0 ] || continue
+  installed=$((installed + 1))
+  first=${found[0]#*$'\t'}
+  shown=${found[0]%%$'\t'*}
+  v=${first#/nix/store/*-}
+  v=${v%%/*}
+  # Match the resolved wrapper, or its package name for a different build.
+  # For an unknown copy prefer the package named after the command.
+  name="" fallback=""
+  for candidate in ${providers[$b]}; do
+    if [ "$first" = "${stores[$candidate]}/bin/$b" ]; then
+      name=$candidate
+      break
+    fi
+    [[ $v == "$candidate"-[0-9]* ]] && name=$candidate
+    if [ -z "$fallback" ] || [ "$candidate" = "$b" ]; then fallback=$candidate; fi
+  done
+  name=${name:-$fallback}
+  store=${stores[$name]}
+  version=${versions[$name]}
+  [[ " $COMPANIONS " == *" $name "* ]] || desktop=1
+  if ours "$first"; then
+    if [ "$first" = "$store/bin/$b" ]; then
+      ok "$b: artcraft-nix's ($name $version)"
+    else
+      ok "$b: artcraft-nix's (${v}; this doctor knows $name $version)"
+    fi
+  else
+    shadowed=
+    for extra in "${found[@]:1}"; do ours "${extra#*$'\t'}" && shadowed=${extra%%$'\t'*}; done
+    case $first in
+      /nix/store/*) what="another Nix package's (nixpkgs packages some of the apps too)" ;;
+      *) what="not from Nix (a deb, rpm, AppImage or manual install)" ;;
+    esac
+    if [ -n "$shadowed" ]; then
+      problem "$b at $shown is $what, and it hides artcraft-nix's at $shadowed ($first)" \
+        "remove that copy, or put artcraft-nix's first on PATH (the overlay replaces nixpkgs' for you)"
+    else
+      note "$b at $shown is $what, not artcraft-nix's ($first)"
+    fi
+  fi
+  for extra in "${found[@]:1}"; do
+    p=${extra#*$'\t'}
+    ours "$p" || note "$b: another copy further down PATH, at ${extra%%$'\t'*} ($p)"
+  done
+done
 [ "$installed" -gt 0 ] || note "no ArtCraft app is on PATH (install one with the module, or try one with nix run github:boltflake/artcraft-nix#photocraft)"
 
-# Only the headless companions (a server): no graphics or file dialogs
+# Only the headless companions: no graphics or file dialogs
 # needed, so their checks below are notes.
 headless=0
 [ "$installed" -gt 0 ] && [ "$desktop" = 0 ] && headless=1
@@ -141,29 +166,27 @@ if [ -n "$launcher" ]; then
     "its Install button puts Flatpaks or AppImages beside the Nix apps; artcraft-nix updates them instead"
 fi
 if [ "$nixos" = 0 ]; then
-  while read -r name _ _ bins; do
-    for b in $bins; do
-      if [ -e "$root/usr/bin/$b" ]; then
-        outside=1
-        owner=
-        if command -v dpkg-query >/dev/null 2>&1; then
-          owner=$(dpkg-query -S "/usr/bin/$b" 2>/dev/null | head -1 | cut -d: -f1) || true
-          [ -z "$owner" ] || owner="the deb package $owner"
-        fi
-        if [ -z "$owner" ] && command -v rpm >/dev/null 2>&1; then
-          owner=$(rpm -qf "/usr/bin/$b" 2>/dev/null) || owner=
-          [ -z "$owner" ] || owner="the rpm package $owner"
-        fi
-        if [ -n "$owner" ]; then
-          problem "$root/usr/bin/$b is installed by $owner" \
-            "remove that package, so menus and PATH find artcraft-nix's"
-        else
-          problem "$root/usr/bin/$b is installed outside Nix (no package manager here says it owns it)" \
-            "remove that copy, so menus and PATH find artcraft-nix's"
-        fi
+  for b in "${programs[@]}"; do
+    if [ -e "$root/usr/bin/$b" ]; then
+      outside=1
+      owner=
+      if command -v dpkg-query >/dev/null 2>&1; then
+        owner=$(dpkg-query -S "/usr/bin/$b" 2>/dev/null | head -1 | cut -d: -f1) || true
+        [ -z "$owner" ] || owner="the deb package $owner"
       fi
-    done
-  done <<< "$PACKAGES"
+      if [ -z "$owner" ] && command -v rpm >/dev/null 2>&1; then
+        owner=$(rpm -qf "/usr/bin/$b" 2>/dev/null) || owner=
+        [ -z "$owner" ] || owner="the rpm package $owner"
+      fi
+      if [ -n "$owner" ]; then
+        problem "$root/usr/bin/$b is installed by $owner" \
+          "remove that package, so menus and PATH find artcraft-nix's"
+      else
+        problem "$root/usr/bin/$b is installed outside Nix (no package manager here says it owns it)" \
+          "remove that copy, so menus and PATH find artcraft-nix's"
+      fi
+    fi
+  done
 fi
 [ "$outside" = 1 ] || ok "no Flatpak, AppImage, launcher or distribution package of the apps"
 
