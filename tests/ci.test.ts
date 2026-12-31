@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appParts, packageOf, STABLE_HALVES, stableHalf, testPart, TEST_PARTS } from "../scripts/lib/parts.ts";
@@ -17,8 +17,9 @@ import { apply, heldReleases, incompleteReason, metaOf, packagesFor, precedence 
 import { ALLOWED_ACTIONS } from "../scripts/ci/automerge.ts";
 import { hasMoved, MAX_ATTEMPTS, restart } from "../scripts/ci/moved.ts";
 import { assess } from "../scripts/ci/health.ts";
+import { GitHub } from "../scripts/ci/gh.ts";
 import { equivalence, inHalf, regressions, runGroups, type StableNix } from "../scripts/ci/stable.ts";
-import { tryRunAsync } from "../scripts/lib/util.ts";
+import { timing, tryRunAsync } from "../scripts/lib/util.ts";
 import { SOURCES } from "../shared/sources.ts";
 import { Fake } from "./fake-gh.ts";
 
@@ -517,6 +518,86 @@ test("automerge: branch CI runs every action it may land, and every file pins it
   assert.ok(oneCommit.some((s: any) => s.uses === "./.github/actions/setup" && s.with.nix === false), "setup's non-Nix path");
 });
 
+test("GitHub client: retry transient reads, with bounded waits and a fresh timeout", async (t) => {
+  const gh = new GitHub("o/r", "token");
+  const waits: number[] = [];
+  t.mock.method(Date, "now", () => Date.UTC(2026, 0, 1));
+  t.mock.method(timing, "sleep", async (ms: number) => { waits.push(ms); });
+  const signals = new Set<AbortSignal>();
+  let replies: (() => Response)[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    signals.add(init.signal!);
+    return replies.shift()!();
+  });
+  const down = () => new Response("down", { status: 503 });
+  const dropped = () => new Response(new ReadableStream({ start(c) { c.error(new TypeError("connection lost")); } }));
+  const active = () => Response.json({ state: "active" });
+  const limited = (status: number, headers: Record<string, string>) => () => new Response("slow down", { status, headers });
+  for (const [first, second, expected] of [
+    [down, () => { throw new DOMException("timeout", "TimeoutError"); }, [1000, 2000]],
+    [dropped, down, [1000, 2000]],
+    [() => { throw new TypeError("network"); }, limited(429, { "retry-after": "7" }), [1000, 7000]],
+    [limited(403, { "retry-after": "4" }), limited(429, { "retry-after": "30" }), [4000, 30_000]],
+    [limited(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Date.now() / 1000 + 8) }),
+      limited(503, { "retry-after": new Date(Date.now() + 5000).toUTCString() }), [8000, 5000]],
+    // A reset just past (the clocks differ a little) still waits.
+    [limited(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Date.now() / 1000 - 1) }), down, [1000, 2000]],
+  ] as const) {
+    replies = [first, second, active];
+    signals.clear();
+    assert.equal(await gh.workflowState("w"), "active");
+    assert.deepEqual(waits.splice(0), expected);
+    assert.equal(signals.size, 3);
+  }
+  replies = [down, down, down, active];
+  await assert.rejects(gh.workflowState("w"), /GET .*: HTTP 503 down/);
+  assert.deepEqual(waits, [1000, 2000]);
+  assert.equal(replies.length, 1);
+  // A wait too long for the job, or a rate limit that names none (GitHub
+  // asks for a minute), isn't cut short: the read fails at once.
+  waits.length = 0;
+  for (const reply of [
+    limited(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Date.now() / 1000 + 3600) }),
+    limited(429, { "retry-after": "120" }),
+    limited(503, { "retry-after": "120" }),
+    limited(429, {}),
+  ]) {
+    replies = [reply, active];
+    await assert.rejects(gh.workflowState("w"), /HTTP \d+ slow down/);
+    assert.equal(replies.length, 1);
+  }
+  assert.deepEqual(waits, []);
+});
+
+test("GitHub client: a missing release stays missing, other 4xx fail at once", async (t) => {
+  const gh = new GitHub("o/r", "token");
+  const sleep = t.mock.method(timing, "sleep", async () => {});
+  let status = 404;
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response("no", { status }));
+  assert.equal(await gh.latestRelease(), null);
+  assert.equal(await gh.releaseByTag("tag"), null);
+  assert.equal(await gh.runCompleted("42"), true);
+  for (status of [401, 403, 404, 422]) await assert.rejects(gh.workflowState("w"), new RegExp(`HTTP ${status} no`));
+  assert.deepEqual([fetch.mock.callCount(), sleep.mock.callCount()], [7, 0]);
+});
+
+test("GitHub client: never repeat a write, even if the reply was lost", async (t) => {
+  const gh = new GitHub("o/r", "token");
+  const sleep = t.mock.method(timing, "sleep", async () => {});
+  let lost = false;
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    if (lost) throw new TypeError("network");
+    return new Response("down", { status: 503 });
+  });
+  for (lost of [false, true]) {
+    for (const write of [() => gh.dispatch("w", "main", {}), () => gh.editIssue(1, {}), () => gh.enableWorkflow("w"), () => gh.deleteRef("refs/x")]) {
+      fetch.mock.resetCalls();
+      await assert.rejects(write(), lost ? /network/ : /HTTP 503 down/);
+      assert.deepEqual([fetch.mock.callCount(), sleep.mock.callCount()], [1, 0]);
+    }
+  }
+});
+
 test("health: stale KV writes, a stale repository, auth, and update-lag after an hour", () => {
   const now = new Date("2026-11-22T12:00:00Z");
   const repos = Object.fromEntries(SOURCES.map((s) => [s.repo, { read: "2026-11-22T11:59:00Z", error: null, eligible: { tag: "v1", version: "1.0.0", firstSeen: "2026-11-22T10:00:00Z" } }]));
@@ -1009,6 +1090,89 @@ function workflows(): [string, any][] {
     }
   });
 }
+
+test("workflows: every Nix install disables the global flake registry", () => {
+  const setup = yaml(join(import.meta.dirname, "..", ".github", "actions", "setup", "action.yml"));
+  const steps = [...setup.runs.steps, ...workflows().flatMap(([, wf]) => Object.values(wf.jobs).flatMap((j: any) => j.steps ?? []))];
+  const installs = steps.filter((s) => s.uses?.startsWith("cachix/install-nix-action@"));
+  assert.ok(installs.length >= 2);
+  for (const step of installs) assert.match(step.with?.extra_nix_config ?? "", /^flake-registry =$/m);
+});
+
+// Run the workflow snippets offline. Even a failed transfer can leave valid
+// JSON behind. Only a successful curl should count, including during deploy.
+function runRead(script: string, succeedOn: number) {
+  const dir = mkdtempSync(join(tmpdir(), "workflow-read-"));
+  const read = (file: string) => existsSync(join(dir, file)) ? readFileSync(join(dir, file), "utf8").trim() : null;
+  assert.doesNotMatch(script.replace(/^\s*#.*$/gm, ""), /--retry\b/);
+  execFileSync("bash", ["-e", "-c", `
+    git() { :; }
+    node() { echo '{"digest":"built","live":true,"deploy":true,"fail":false}'; }
+    sleep() { SECONDS=$((SECONDS + $1)); }
+    curl() {
+      echo "$*" >> calls
+      local n
+      n=$(wc -l < calls)
+      if [ "$n" -eq ${succeedOn} ]; then
+        echo '{"digest":"built","complete":true}'
+        return 0
+      fi
+      if [ "$n" -eq 2 ] && [[ "$*" == *'?deploy='* ]]; then
+        echo '{"digest":"old"}'
+        return 0
+      fi
+      echo '{"digest":"built"}'
+      echo "curl error $n" >&2
+      return 56
+    }
+    ${script}
+  `], { cwd: dir, timeout: 5000, stdio: "pipe", env: {
+    PATH: process.env.PATH, RUNNER_TEMP: dir, GITHUB_OUTPUT: "output", GITHUB_STEP_SUMMARY: "summary",
+    GITHUB_REPOSITORY: "owner/site", GITHUB_REPOSITORY_OWNER: "owner", GITHUB_RUN_ID: "42", GITHUB_RUN_ATTEMPT: "2",
+    DIGEST: "built", ENABLED: "true",
+  } });
+  return { read, calls: read("calls")!.split("\n") };
+}
+
+test("workflows: watcher and live-site reads discard partial bodies and report the final failure", () => {
+  const all = new Map(workflows());
+  const issues = all.get("health.yml").jobs.issues.steps;
+  const build = all.get("pages.yml").jobs.build.steps;
+  const health = issues.find((s: any) => s.run?.includes("curl ")).run;
+  const watcher = build.find((s: any) => s.id === "health").run;
+  const site = build.find((s: any) => s.id === "build").run;
+  for (const [script, file] of [[health, "health.json"], [watcher, "health.json"], [site, "live-site.json"]]) {
+    const ok = runRead(script, 2);
+    assert.equal(ok.calls.length, 2);
+    assert.equal(ok.read(file), '{"digest":"built","complete":true}');
+    const failed = runRead(script, 0);
+    assert.equal(failed.calls.length, 3);
+    if (script === health) {
+      assert.equal(ok.read("health.status"), "ok");
+      assert.equal(failed.read("health.status"), 'curl error 3 {"digest":"built"}');
+      assert.ok(issues.some((s: any) => s.run?.includes('node scripts/ci/health.ts - "$status"')));
+    } else assert.equal(failed.read(file), null);
+  }
+});
+
+test("pages: retry a failed deployment once and wait for the built digest", () => {
+  const { build, deploy } = new Map(workflows()).get("pages.yml").jobs;
+  assert.equal(build.outputs.digest, "${{ steps.build.outputs.digest }}");
+  assert.match(runRead(build.steps.find((s: any) => s.id === "build").run, 1).read("output")!, /^digest=built$/m);
+  assert.deepEqual(deploy.permissions, { pages: "write", "id-token": "write" });
+  assert.equal(deploy.environment.url, "${{ steps.deploy_retry.outputs.page_url || steps.deploy.outputs.page_url }}");
+  const [first, pause, retry, wait] = deploy.steps;
+  assert.match(first.uses, /^actions\/deploy-pages@[a-f0-9]{40}$/);
+  assert.deepEqual([first.id, first["continue-on-error"]], ["deploy", true]);
+  assert.deepEqual([retry.id, retry.uses, retry["continue-on-error"]], ["deploy_retry", first.uses, undefined]);
+  assert.equal(pause.if, "steps.deploy.outcome == 'failure'");
+  assert.equal(retry.if, pause.if);
+  assert.equal(wait.env.DIGEST, "${{ needs.build.outputs.digest }}");
+  const { calls } = runRead(wait.run, 3);
+  assert.equal(calls.length, 3, "ignore both a failed transfer and the previous digest");
+  assert.notEqual(calls[0], calls[1], "each poll bypasses the previous response");
+  assert.ok(runRead(wait.run, 0).calls.length <= 18, "give up after 90 seconds");
+});
 
 test("workflows: every scheduled workflow is in reconcile's SCHEDULED", () => {
   const scheduled = workflows().filter(([, wf]) => wf?.on?.schedule).map(([f]) => f);

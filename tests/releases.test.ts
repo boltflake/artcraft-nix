@@ -145,7 +145,39 @@ test("publish: main fast-forwards, with the release trailer and its tag pushed t
   assert.equal(execFileSync("git", ["-C", remote, "rev-parse", "2026.11.22.2"], { encoding: "utf8" }).trim(), head);
   assert.match(execFileSync("git", ["-C", remote, "log", "-1", "--format=%B", "main"], { encoding: "utf8" }), /Artcraft-Release: 2026\.11\.22\.2/);
   assert.deepEqual(gh.statuses.map((s) => s[1]), ["tested"]);
+  assert.equal(git(remote, "for-each-ref", "refs/heads/bot/candidate/"), "");
 });
+
+for (const moved of [false, true]) {
+  test(`publish: a refused candidate ref ${moved ? "re-dispatches after main moves" : "reports git's error when main stays put"}`, async () => {
+    const { dir, cand, remote, base } = publishSetup();
+    const tree = await treeOf(dir, cand);
+    // Move main *during* the push, after publish's initial fetch.
+    const next = git(dir, "commit-tree", "HEAD^{tree}", "-p", base, "-m", "another commit");
+    git(dir, "push", "-q", "origin", `${next}:refs/heads/next`);
+    writeFileSync(join(remote, "hooks", "update"), `#!/bin/sh
+case "$1" in refs/heads/bot/candidate/*)
+  ${moved ? "git update-ref refs/heads/main refs/heads/next" : ""}
+  echo "refusing to allow a GitHub App to update workflow" >&2
+  exit 1 ;;
+esac
+`, { mode: 0o755 });
+    const gh = new Fake();
+    const result = inDir(dir, () => publish(cand, ["photocraft"], tree, gh, { RUN_ID: "77" }));
+    if (moved) {
+      const r = await result;
+      assert.deepEqual(r.observations.map((o) => o.kind), ["main-moved", "redispatched"]);
+      assert.equal(r.release, null);
+      assert.deepEqual(gh.dispatches, [["update.yml", "main", { attempt: "1" }]]);
+    } else {
+      await assert.rejects(result, /main didn't move:\n[^]*refusing to allow a GitHub App/);
+      assert.deepEqual(gh.dispatches, []);
+    }
+    assert.equal(git(remote, "rev-parse", "main"), moved ? next : base);
+    assert.deepEqual(gh.statuses, []);
+    assert.equal(git(remote, "for-each-ref", "refs/heads/bot/candidate/", "refs/tags/"), "");
+  });
+}
 
 test("publish: main moved meanwhile, so it re-dispatches with the next attempt; at the third it gives up", async () => {
   const { dir, cand, remote } = publishSetup();

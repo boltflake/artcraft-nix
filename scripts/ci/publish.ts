@@ -234,10 +234,20 @@ export async function publish(dir: string, final: string[], expectedTree: string
     }
     throw new Failed(`tag ${release} exists already although main hasn't moved; reconcile reports it`);
   }
+  // Even the candidate push can be refused if main's workflow files
+  // changed since the base. Check both rejections against a fresh main.
+  const rejected = async (stderr: string) => {
+    git("fetch", "-q", remote, "main");
+    const head = git("rev-parse", "FETCH_HEAD");
+    if (alreadyLanded(head)) return { observations: landedAt(head), release: trailerOf(git("log", "-1", "--format=%B", head)) };
+    if (head === c.base) throw new Failed(`push rejected although main didn't move:\n${stderr}`);
+    console.warn(`publish: push rejected, and main has moved:\n${stderr}`);
+    return redispatch("main moved during the publish");
+  };
   // GitHub must have the commit before a status can go on it: this run's
   // own ref first (forced, so a re-run of a killed publish replaces it).
-  git("push", "-q", remote, `+${sha}:${candidateRef}`);
-  let result;
+  let result = tryRun("git", ["push", "-q", remote, `+${sha}:${candidateRef}`]);
+  if (result.status !== 0) return rejected(result.stderr);
   try {
     await gh.createStatus(sha, "success", "full suite passed on every system", env.RUN_URL ?? "", "tested");
     const push = ["push", "--atomic", remote, `${sha}:refs/heads/main`, ...(release ? [`${sha}:refs/tags/${release}`] : [])];
@@ -256,11 +266,7 @@ export async function publish(dir: string, final: string[], expectedTree: string
     try { await gh.dispatch("pages.yml", "main", {}); } catch (e: any) { console.warn(`publish: couldn't start pages.yml: ${e?.message ?? e}`); }
     return { observations: landed(sha), release };
   }
-  git("fetch", "-q", remote, "main");
-  const head = git("rev-parse", "FETCH_HEAD");
-  if (alreadyLanded(head)) return { observations: landedAt(head), release: trailerOf(git("log", "-1", "--format=%B", head)) };
-  if (head === c.base) throw new Failed(`push rejected although main didn't move:\n${result.stderr}`);
-  return redispatch("main moved during the publish");
+  return rejected(result.stderr);
 }
 
 if (import.meta.main) {

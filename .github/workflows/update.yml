@@ -94,6 +94,9 @@ jobs:
       # The verifier's gpg, and Nix for the nixpkgs bump's evaluation.
       - if: steps.gate.outputs.current == 'true'
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            flake-registry =
       - name: Resolve upstream releases
         id: resolve
         if: steps.gate.outputs.current == 'true'

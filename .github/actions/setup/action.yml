@@ -17,11 +17,13 @@ runs:
     # a hung check is then a failed check, held like any other. Every
     # package here is a download, unpack and patch, and every smoke's own
     # deadlines are well under it.
+    # --inputs-from . supplies nixpkgs, so setup needn't download a registry.
     - if: inputs.nix == 'true'
       uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       with:
         extra_nix_config: |
           timeout = 900
+          flake-registry =
     - name: Node 26 from the pinned nixpkgs
       if: inputs.nix == 'true'
       shell: bash

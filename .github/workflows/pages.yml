@@ -97,6 +97,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       deploy: ${{ steps.build.outputs.deploy }}
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -112,10 +113,16 @@ jobs:
           TOKEN: ${{ secrets.WATCHER_HEALTH_TOKEN }}
           URL: ${{ vars.WATCHER_URL }}
         run: |
-          # A failed read leaves no file: the page is built without the live
-          # view, and status.ts reports it.
-          curl -fsS --max-time 20 -H "Authorization: Bearer $TOKEN" "$URL/health" > "$RUNNER_TEMP/health.json" \
-            || { echo "::warning::couldn't read the watcher's /health"; rm -f "$RUNNER_TEMP/health.json"; }
+          # Bound the wait even on a TLS EOF or a long Retry-After (curl
+          # --retry honours it). Never give status.ts a partial response.
+          for attempt in 1 2 3; do
+            if curl -fsS --max-time 20 -H "Authorization: Bearer $TOKEN" "$URL/health" > "$RUNNER_TEMP/health.json"; then
+              exit 0
+            fi
+            rm -f "$RUNNER_TEMP/health.json"
+            if [ "$attempt" -lt 3 ]; then sleep 2; fi
+          done
+          echo "::warning::couldn't read the watcher's /health"
       - id: build
         env:
           ENABLED: ${{ vars.PAGES == 'true' && github.ref == 'refs/heads/main' && !inputs.dry_run }}
@@ -133,13 +140,21 @@ jobs:
           # means deploy. From GITHUB_REPOSITORY, which every run has (a
           # scheduled run's event carries no repository).
           site_status="https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/status.json"
-          curl -fsS --max-time 20 "$site_status?run=$GITHUB_RUN_ID" > "$RUNNER_TEMP/live-site.json" || rm -f "$RUNNER_TEMP/live-site.json"
+          for attempt in 1 2 3; do
+            if curl -fsS --max-time 20 "$site_status?run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$attempt" > "$RUNNER_TEMP/live-site.json"; then
+              break
+            fi
+            rm -f "$RUNNER_TEMP/live-site.json"
+            if [ "$attempt" -lt 3 ]; then sleep 2; fi
+          done
           result=$(node scripts/status.ts "$site" origin/main "${args[@]}" --site "$RUNNER_TEMP/live-site.json")
+          digest=$(jq -er '.digest' <<< "$result")
           live=$(jq -r '.live' <<< "$result")
-          echo "built $(jq -r '.digest' <<< "$result"), live view: $live $(jq -r '.error // ""' <<< "$result")" >> "$GITHUB_STEP_SUMMARY"
+          echo "built $digest, live view: $live $(jq -r '.error // ""' <<< "$result")" >> "$GITHUB_STEP_SUMMARY"
           deploy=false
           if [ "$ENABLED" = true ] && [ "$(jq -r '.deploy' <<< "$result")" = true ]; then deploy=true; fi
           echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
           if [ "$ENABLED" = true ] && [ "$(jq -r '.fail' <<< "$result")" = true ]; then
             echo "::error::the live reads failed and nothing else changed; the live site stays as it is"
             exit 1
@@ -162,13 +177,42 @@ jobs:
     # Not success(): that would also need `live`, which may have failed.
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.deploy == 'true' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    # Room for two deploy-pages attempts and the live check.
+    timeout-minutes: 25
     permissions:
       pages: write
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy_retry.outputs.page_url || steps.deploy.outputs.page_url }}
     steps:
+      # Pages can still be busy with an earlier deploy of the same commit.
       - id: deploy
+        continue-on-error: true
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Wait before retrying deploy
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 45
+      - id: deploy_retry
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      # deploy-pages can see the last success for this SHA while the new
+      # artifact is still deploying. Hold the pages group until its digest
+      # appears, bypassing the CDN cache on each poll.
+      - name: Wait for the built digest on the live site
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          site_status="https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/status.json"
+          deadline=$((SECONDS + 90))
+          i=0
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            i=$((i + 1))
+            if body=$(curl -fsS --max-time 10 "$site_status?deploy=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$i") &&
+               jq -e --arg digest "$DIGEST" '.digest == $digest' <<< "$body" > /dev/null; then
+              echo "live site serving $DIGEST (check $i)"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::warning::live site did not serve $DIGEST within 90 seconds"

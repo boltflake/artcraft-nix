@@ -260,6 +260,16 @@ export function nixpkgsRev(lock: string | object | null): string | null {
 
 /** Waits, replaceable in tests. */
 export const timing = { sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), backoffMs: 1000 };
+export const RETRIES = 3;
+/** The longest wait worth making within a job. */
+export const MAX_WAIT_MS = 30_000;
+
+/** How long a Retry-After asks for: seconds, or until an HTTP date. */
+export function retryAfterMs(value: string | null, now = Date.now()): number | null {
+  if (!value) return null;
+  const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now;
+  return Number.isFinite(ms) ? Math.max(ms, 0) : null;
+}
 
 /** Whether a download exists, by HEAD with every redirect checked against
  * the allowed hosts: false only on a 404; other statuses and network errors

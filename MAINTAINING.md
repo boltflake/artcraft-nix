@@ -150,7 +150,9 @@ only; when `main` moves, during any stage, the run starts again on the new
 `main`, at most 3 runs in a row, and drops its verdicts on the old), reconcile
 tags and releases, and write issues. A test job fails only when it couldn't
 produce a complete result; a check failing is a verdict read from its result
-file. Every run tests every package. A held release is retried in a run with
+file. The CI's GitHub client (`scripts/ci/gh.ts`) tries reads up to three
+times and sends writes once, since a lost reply may hide one that worked. Every run
+tests every package. A held release is retried in a run with
 nothing new; so is a NixOS-stable snapshot that lags `main`'s releases (the
 input `stable-snapshot`, with no files: main's tree is tested, and the snapshot
 moves, with no release name, only once stable-next passes). A catch-up that
@@ -180,6 +182,11 @@ pins; the update runs keep a job per group, which publish reads.
 Landing a change on `main` dispatches `update.yml` at once (`landed.yml`)
 instead of waiting for the hourly run; held releases are retried then when
 nothing else is new.
+
+`nix develop` has the tools the unit, format and lint checks use, taken from
+the checks themselves. In it, `node --test --test-timeout=120000
+tests/*.test.ts` runs the unit tests; the `unit` check also lints the
+workflows and scripts.
 
 **Dependabot action bumps.** Dependabot groups minor and patch bumps of the
 four actions branch CI exercises (`actions/checkout`, `actions/setup-node`,

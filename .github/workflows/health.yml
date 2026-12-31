@@ -63,11 +63,16 @@ jobs:
           TOKEN: ${{ secrets.WATCHER_HEALTH_TOKEN }}
         run: |
           out="$RUNNER_TEMP/health.json"
-          if curl -sS --fail-with-body --max-time 20 -H "Authorization: Bearer $TOKEN" "$URL/health" > "$out" 2> "$RUNNER_TEMP/curl.err"; then
-            echo "ok" > "$RUNNER_TEMP/health.status"
-          else
-            { cat "$RUNNER_TEMP/curl.err"; head -c 300 "$out"; } | tr '\n' ' ' > "$RUNNER_TEMP/health.status"
-          fi
+          # curl --retry can wait out the job on Retry-After. Bound the
+          # waits and truncate both files on every try, even after a TLS EOF.
+          for attempt in 1 2 3; do
+            if curl -sS --fail-with-body --max-time 20 -H "Authorization: Bearer $TOKEN" "$URL/health" > "$out" 2> "$RUNNER_TEMP/curl.err"; then
+              echo "ok" > "$RUNNER_TEMP/health.status"
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep 2; fi
+          done
+          { cat "$RUNNER_TEMP/curl.err"; head -c 300 "$out"; } | tr '\n' ' ' > "$RUNNER_TEMP/health.status"
       - name: Held releases
         env:
           GH_TOKEN: ${{ github.token }}

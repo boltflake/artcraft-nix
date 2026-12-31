@@ -5,7 +5,7 @@
 //           it (the workflow's dry_run input); nothing on GitHub changes
 //
 // Refs are always full names ("refs/heads/...", "refs/tags/...").
-import { Failed, UA } from "../lib/util.ts";
+import { Failed, MAX_WAIT_MS, RETRIES, retryAfterMs, timing, UA } from "../lib/util.ts";
 
 export const REPO = process.env.GITHUB_REPOSITORY ?? "boltflake/artcraft-nix";
 export const LABEL = "artcraft-nix";
@@ -71,8 +71,10 @@ export class GitHub implements Client {
     this.token = token;
   }
 
+  // A write whose reply was lost may already have taken effect.
   private async api(method: string, path: string, body?: unknown): Promise<any> {
-    const res = await fetch(`https://api.github.com/repos/${this.repo}/${path}`, {
+    const attempts = method === "GET" ? RETRIES : 1;
+    const init = {
       method,
       headers: {
         "User-Agent": UA,
@@ -81,10 +83,35 @@ export class GitHub implements Client {
         ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(60_000),
-    });
-    if (!res.ok) throw new Failed(`${method} ${path}: HTTP ${res.status} ${await res.text()}`);
-    return res.status === 204 ? null : res.json();
+    };
+    for (let attempt = 1; ; attempt++) {
+      const backoff = timing.backoffMs * 2 ** (attempt - 1);
+      let res: Response;
+      try {
+        res = await fetch(`https://api.github.com/repos/${this.repo}/${path}`, { ...init, signal: AbortSignal.timeout(60_000) });
+        // Await the body here too: the connection can drop after the headers.
+        if (res.ok) return res.status === 204 ? null : await res.json();
+      } catch (e) {
+        if (attempt >= attempts || e instanceof SyntaxError) throw e;
+        await timing.sleep(backoff);
+        continue;
+      }
+      const detail = await res.text().catch(() => "");
+      const error = new Failed(`${method} ${path}: HTTP ${res.status} ${detail}`);
+      // As in the watcher, distinguish a rate limit from a permission error.
+      const after = retryAfterMs(res.headers.get("retry-after"));
+      const exhausted = res.headers.get("x-ratelimit-remaining") === "0";
+      const limited = res.status === 429 || (res.status === 403 && (after !== null || exhausted));
+      if (attempt >= attempts || (!limited && res.status < 500)) throw error;
+      // GitHub says how long to wait, or to allow a minute when a rate limit
+      // names no time. Leave a long wait to the next run: asking again too
+      // soon can't work and can prolong the limit.
+      const reset = Number(res.headers.get("x-ratelimit-reset")) * 1000;
+      const untilReset = exhausted && reset ? reset - Date.now() : null;
+      const wait = after !== null || untilReset !== null ? Math.max(after ?? backoff, untilReset ?? 0) : limited ? 60_000 : backoff;
+      if (wait > MAX_WAIT_MS) throw error;
+      await timing.sleep(wait);
+    }
   }
 
   /** Every page of a list endpoint. */

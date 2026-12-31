@@ -227,6 +227,17 @@
         };
       });
 
+      # Keep local tools in step with the checks in lib/checks.nix.
+      devShells = forAllSystems (system: {
+        default = (pkgsFor system).mkShellNoCC {
+          inputsFrom = with self.checks.${system}; [
+            unit
+            nix-format
+            nix-lint
+          ];
+        };
+      });
+
       # `nix fmt` formats every .nix file (the nix-format check's nixfmt).
       formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt-tree);
     };
