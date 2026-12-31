@@ -300,6 +300,56 @@ test("decide: deploy on change; a failed live read deploys only when git-derived
   assert.deepEqual(decide(withStable, { ...withStable, digest: "d0", stable: { ...stable, broken: 9, builds: "broken" } }, true), { deploy: false, fail: true });
 });
 
+test("status: a bad watcher reply stays out of the public summary and leaves an unchanged site up", () => {
+  const dir = mkdtempSync(join(tmpdir(), "status-live-"));
+  try {
+    repoFrom(dir, { commits: [{ at: "2026-11-13T12:00:00Z", message: "pin", files: { "versions/photocraft.json": pin("photocraft", "1.0.0") } }] });
+    const cli = (out: string, ...args: string[]) => JSON.parse(execFileSync(process.execPath,
+      [join(ROOT, "scripts/status.ts"), out, "HEAD", "--health", "health.json", "--reads", "reads.json", ...args], { cwd: dir, encoding: "utf8" }));
+    const now = new Date().toISOString();
+    writeFileSync(join(dir, "health.json"), JSON.stringify({ state: { written: now, repos: {}, poll: {}, dispatch: {}, pins: {} } }));
+    writeFileSync(join(dir, "reads.json"), '{"runs":[],"issues":[]}');
+    assert.equal(cli("site").live, true);
+    writeFileSync(join(dir, "health.json"), "private watcher detail");
+    const result = cli("next", "--site", "site/status.json");
+    assert.deepEqual([result.live, result.deploy, result.fail], [false, false, true]);
+    assert.doesNotMatch(JSON.stringify(result), /private watcher detail/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const workflow = (name: string) => JSON.parse(execFileSync("yq", ["-o=json", ".", join(ROOT, ".github", "workflows", name)], { encoding: "utf8" }));
+
+// A step's or job's `if`, without the spaces and ${{ }} that don't matter.
+const condition = (step: { if: string }) => step.if.replace(/\s+|\$\{\{|\}\}/g, "");
+
+test("workflows: health dispatches independently of the watcher and reports issues with an escaped summary", () => {
+  const { dispatch, issues } = workflow("health.yml").jobs;
+  assert.equal(condition(dispatch), "vars.UPDATES=='true'");
+  assert.equal(dispatch.needs, undefined);
+  assert.equal(dispatch.permissions.actions, "write");
+  const step = dispatch.steps.find((s: any) => s.run?.includes("gh workflow"));
+  const args = execFileSync("bash", ["-e", "-c", 'gh() { echo "$@"; }\n' + step.run], {
+    encoding: "utf8", timeout: 5000, env: { PATH: process.env.PATH, GITHUB_REPOSITORY: "o/r" },
+  }).trim().split(/\s+/);
+  assert.deepEqual(args.slice(0, 3), ["workflow", "run", "update.yml"]);
+  assert.ok(args.includes("--ref") && args[args.indexOf("--ref") + 1] === "main");
+  const report = issues.steps.find((s: any) => s.run?.includes("node scripts/ci/health.ts"));
+  assert.match(report.run, /\| @html' "\$obs".*GITHUB_STEP_SUMMARY/);
+  assert.match(report.run, /^\s*node scripts\/ci\/issues\.ts "\$obs"$/m);
+});
+
+test("workflows: Pages reads artifacts with read access only and keeps the watcher token on main, outside dry runs", () => {
+  const { live, build } = workflow("pages.yml").jobs;
+  assert.deepEqual(live.permissions, { contents: "read", actions: "read", issues: "read" });
+  assert.doesNotMatch(JSON.stringify(live), /secrets\./);
+  const health = build.steps.find((s: any) => s.id === "health");
+  assert.equal(condition(health), "github.ref=='refs/heads/main'&&!inputs.dry_run&&vars.WATCHER_URL!=''");
+  assert.equal(health.env.TOKEN, "${{ secrets.WATCHER_HEALTH_TOKEN }}");
+  assert.doesNotMatch(JSON.stringify(build.steps.filter((s: any) => s !== health)), /WATCHER_HEALTH_TOKEN/);
+});
+
 test("the offline build: status-page.ts and status.ts write the site from fixtures, with no network", () => {
   for (const script of ["scripts/status-page.ts", "scripts/status.ts"]) {
     const out = mkdtempSync(join(tmpdir(), "status-cli-"));

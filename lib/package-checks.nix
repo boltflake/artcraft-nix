@@ -98,6 +98,11 @@ let
         deps=$(${lib.getBin pkgs.stdenv.cc.libc}/bin/ldd "$b" 2>&1) || { echo "$b: $deps"; exit 1; }
         if grep -q "not found" <<< "$deps"; then echo "$b:"; grep "not found" <<< "$deps"; exit 1; fi
         echo "$b: every NEEDED library resolves"
+        ${lib.optionalString (expected != [ ]) ''
+          rpath=$(patchelf --print-rpath "$b")
+          [[ ":$rpath:" == *":${pkgs.addDriverRunpath.driverLink}/lib:"* ]] \
+            || { echo "$b: missing the NixOS driver directory in its RPATH"; exit 1; }
+        ''}
       done
       ${lib.optionalString (expected != [ ]) ''
         main=${p}/bin/.${p.meta.mainProgram}-wrapped
@@ -183,10 +188,12 @@ let
         chmod +x $TMPDIR/dump-env
         sed "s|\"${p}/bin/.$f-wrapped\"|$TMPDIR/dump-env|" "$f" > $TMPDIR/probe
         chmod +x $TMPDIR/probe
-        env=$(APPIMAGE=/tmp/Other.AppImage $TMPDIR/probe)
+        # A program started by another managed installation can inherit
+        # all three variables. The wrapper must override the old values.
+        env=$(APPIMAGE=/tmp/Other.AppImage CRAFT_UPDATE_MANAGED_BY=Other CRAFT_UPDATE_MANAGED_HINT=old $TMPDIR/probe)
         if grep -q '^APPIMAGE=' <<< "$env"; then echo "bin/$f passes APPIMAGE on"; exit 1; fi
         grep -qx 'CRAFT_UPDATE_MANAGED_BY=Nix' <<< "$env" || { echo "bin/$f doesn't set CRAFT_UPDATE_MANAGED_BY=Nix"; exit 1; }
-        grep -qx 'CRAFT_UPDATE_MANAGED_HINT=Update your Nix sources and rebuild to get the new version.' <<< "$env" \
+        grep -qxF 'CRAFT_UPDATE_MANAGED_HINT=Update your Nix sources and rebuild to get the new version.' <<< "$env" \
           || { echo "bin/$f doesn't set CRAFT_UPDATE_MANAGED_HINT"; exit 1; }
         echo "bin/$f: unsets APPIMAGE, sets the managed-update hint"
       done
@@ -434,6 +441,8 @@ let
             missing != [ ]
           ) ''echo "${n}: its opening comment doesn't mention: ${toString missing}"; exit 1''}
           rm -rf a && mkdir a && tar -xzf ${p.src} -C a --strip-components=1
+          # A process substitution would hide find's failure after a partial list.
+          find a -type f -print0 > archive-files || { echo "${n}: couldn't list the archive"; exit 1; }
           k=0
           while IFS= read -r -d "" f; do
             rel=''${f#a/}
@@ -463,7 +472,7 @@ let
               cmp "$f" "$o" || { echo "${n}: $rel differs from its archive's"; exit 1; }
             fi
             k=$((k + 1))
-          done < <(find a -type f -print0)
+          done < archive-files
           [ "$k" -gt 0 ] || { echo "${n}: nothing compared"; exit 1; }
           echo "${n}: $k files as shipped"
         '';

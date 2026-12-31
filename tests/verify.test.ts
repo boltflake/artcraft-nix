@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { buildPin } from "../scripts/lib/pins.ts";
 import { checkSignature, manifestEntries, readStatus, verifyRelease, type VerifyDeps } from "../scripts/lib/verify.ts";
 import { Failed, Integrity, Transient } from "../scripts/lib/util.ts";
 import type { Release, Source } from "../shared/sources.ts";
@@ -42,6 +43,26 @@ test("a good signature by the trusted signing subkey verifies, and the pin's ass
   assert.equal(v.packages.demo["x86_64-linux"].assetId, 11);
   assert.equal(v.packages.demo["aarch64-linux"].hash, `sha256-${createHash("sha256").update("tar two").digest("base64")}`);
   assert.deepEqual(v.manifest, { assetId: 13, digest: sha(bytes("manifest.txt")) });
+});
+
+test("a pin records the verified signature and follows a moved annotated tag for licences", async () => {
+  const source = { ...demo, licenses: ["NOTICE"] };
+  const r = release("manifest.txt", "manifest.txt.asc");
+  const verify = deps(files("manifest.txt", "manifest.txt.asc"));
+  const old = "a".repeat(40), commit = "b".repeat(40);
+  const notice = (rev: string) => `https://raw.githubusercontent.com/storytold/demo/${rev}/NOTICE`;
+  const pin = await buildPin(source, r, null, {
+    ...verify,
+    fetchJson: async () => ({ object: { type: "commit", sha: old } }),
+    fetchBytes: async (url) => url.endsWith("/NOTICE") ? Buffer.from("old") : verify.fetchBytes!(url),
+  });
+  assert.deepEqual(pin.signature, { assetId: 14, digest: sha(bytes("manifest.txt.asc")) });
+  const moved = await buildPin(source, r, pin, {
+    ...verify,
+    fetchJson: async (url) => ({ object: url.endsWith("/tags/v1.0.0") ? { type: "tag", sha: old } : { type: "commit", sha: commit } }),
+    fetchBytes: async (url) => url.endsWith("/NOTICE") ? Buffer.from("new") : verify.fetchBytes!(url),
+  });
+  assert.deepEqual(moved.licenses, { NOTICE: { url: notice(commit), hash: `sha256-${createHash("sha256").update("new").digest("base64")}` } });
 });
 
 test("the signer is the subkey and the primary is the trusted key", () => {
@@ -81,15 +102,20 @@ test("a duplicate manifest entry is an integrity failure", async () => {
 });
 
 test("a digest that disagrees with the manifest is an integrity failure", async () => {
-  await assert.rejects(verifyRelease(demo, release("manifest.txt", "manifest.txt.asc", { arm: sha("other bytes") }), deps(files("manifest.txt", "manifest.txt.asc"))),
-    (e: any) => e instanceof Integrity && /SHA256SUMS.txt says .*GitHub's digest says/.test(e.message));
+  for (const arch of ["x86", "arm"]) {
+    const r = release("manifest.txt", "manifest.txt.asc", { [arch]: sha("other bytes") });
+    await assert.rejects(verifyRelease(demo, r, deps(files("manifest.txt", "manifest.txt.asc"))),
+      (e: any) => e instanceof Integrity && /SHA256SUMS.txt says .*GitHub's digest says/.test(e.message));
+  }
 });
 
-test("a manifest whose bytes don't match GitHub's digest for it is an integrity failure", async () => {
-  const r = release("manifest.txt", "manifest.txt.asc");
-  r.assets[2].digest = sha("something else");
-  await assert.rejects(verifyRelease(demo, r, deps(files("manifest.txt", "manifest.txt.asc"))),
-    (e: any) => e instanceof Integrity && /don't match GitHub's digest/.test(e.message));
+test("the manifest and signature must each match GitHub's digest", async () => {
+  for (const name of ["SHA256SUMS.txt", "SHA256SUMS.txt.asc"]) {
+    const r = release("manifest.txt", "manifest.txt.asc");
+    r.assets.find((a) => a.name === name)!.digest = sha("something else");
+    await assert.rejects(verifyRelease(demo, r, deps(files("manifest.txt", "manifest.txt.asc"))),
+      (e: any) => e instanceof Integrity && /don't match GitHub's digest/.test(e.message));
+  }
 });
 
 test("a download that doesn't work is a retry, not an integrity failure", async () => {
@@ -112,8 +138,10 @@ test("manifest parsing: exact names, text and binary mode", () => {
   assert.deepEqual(manifestEntries(text, "z.tar.gz"), []);
 });
 
-test("GnuPG's status: two good signatures are not one", () => {
+test("GnuPG's status requires one good signature and no reported problems", () => {
   const line = "[GNUPG:] VALIDSIG A 2026-01-01 0 0 4 0 22 8 00 P";
+  assert.ok(readStatus(line).problem, "VALIDSIG alone lacks GOODSIG");
+  assert.match(readStatus(`[GNUPG:] REVKEYSIG Y n\n[GNUPG:] GOODSIG X n\n${line}`).problem ?? "", /REVKEYSIG/);
   const r = readStatus(`[GNUPG:] GOODSIG X n\n${line}\n[GNUPG:] GOODSIG Y n\n${line}\n`);
   assert.match(r.problem ?? "", /expected one good signature/);
 });

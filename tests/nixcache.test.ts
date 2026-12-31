@@ -32,7 +32,7 @@ function cache(held: Map<string, string[]> | Set<string>, unknown = new Set<stri
   const f = (async (p: string): Promise<Narinfo> => {
     asked.push(p);
     if (unknown.has(p)) return { status: "unknown", error: `${p}: HTTP 503` };
-    if (held instanceof Set ? held.has(p) : held.has(p)) return { status: "cached", references: held instanceof Set ? [] : held.get(p)! };
+    if (held.has(p)) return { status: "cached", references: held instanceof Set ? [] : held.get(p)! };
     return { status: "missing" };
   }) as FetchNarinfo & { asked: string[] };
   f.asked = asked;
@@ -120,6 +120,14 @@ test("compare: a missing library further down a cached path's closure", async ()
   refs.set(after.gtk.outputs.out!, [pango]); // gtk is cached, the library it needs isn't
   const v = await compare({ x: [base.path] }, { x: [next.path] }, g.show, cache(refs));
   assert.deepEqual(v.missing, ["x: pango-1.56 (needed by a cached path)"]);
+});
+
+test("compare: the second system still needs its cached dependencies, including their references", async () => {
+  const g = new Graph(), x = g.add("x86"), arm = g.add("arm"), lib = sp("lib");
+  const refs = new Map([[x.outputs.out!, []], [arm.outputs.out!, [lib]]]);
+  const check = (unknown: Set<string>) => compare({ x: [], arm: [] }, { x: [x.path], arm: [arm.path] }, g.show, cache(refs, unknown));
+  assert.deepEqual((await check(new Set())).missing, ["arm: lib (needed by a cached path)"]);
+  assert.deepEqual((await check(new Set([lib]))).unknown, [`${lib}: HTTP 503`]);
 });
 
 test("compare: a failed lookup is unknown, never cached", async () => {

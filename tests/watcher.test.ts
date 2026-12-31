@@ -4,6 +4,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import worker from "../watcher/src/index.ts";
+import { assess } from "../scripts/ci/health.ts";
+import { currentPin } from "../scripts/lib/util.ts";
 import { ASSET_BUDGET, backoffUntil, disabledWorkflow, health, HEARTBEAT_MS, KEY, MAX_BACKOFF_MS, run, TAGS_PER_ROUND, TIMED, WATCH_MAX, type Env, type KV, type State } from "../watcher/src/watcher.ts";
 import { readHealth, STALE_MS, STUCK_MS } from "../watcher/src/health.ts";
 import { RECENT, RELEASE_PAGES, requiredNames, SOURCES, sourceOf } from "../shared/sources.ts";
@@ -156,6 +160,22 @@ async function started() {
   return { kv, w, f };
 }
 
+test("watcher: the minute cron polls and dispatches on GitHub with the scheduled time", async (t) => {
+  const config = JSON.parse(readFileSync(new URL("../watcher/wrangler.jsonc", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, ""));
+  assert.equal(config.main, "src/index.ts");
+  assert.deepEqual(config.triggers.crons, ["* * * * *"]);
+  const kv = new FakeKV();
+  const { f } = world();
+  const calls: string[][] = [];
+  t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => {
+    calls.push([url, init.method ?? "GET", new Headers(init.headers).get("authorization") ?? ""]);
+    return f(url, init);
+  });
+  await worker.scheduled({ cron: config.triggers.crons[0], scheduledTime: t0.getTime() }, { ...env(kv), REPO: config.vars.REPO });
+  assert.deepEqual(calls, [GRAPHQL, GRAPHQL, GRAPHQL, DISPATCH].map((url) => [url, "POST", "Bearer t"]));
+  assert.equal(saved(kv).written, t0.toISOString());
+});
+
 test("watcher: first sight reads the pins and each pin's assets, records every repository and dispatches once", async () => {
   const kv = new FakeKV();
   const { w, f } = world();
@@ -256,9 +276,11 @@ test("watcher: a pulled pin falls back to the release under it, and a deleted on
   w.repos[p]!.shift();
   const r2 = await run(env(kv), at(2), f);
   assert.deepEqual([r2.state.repos[p].pinned, r2.state.repos[p].eligible?.version, r2.dispatched], [{ tag: "v1.0.0", fingerprint: null, pulled: true }, "0.9.0", true]);
-  // Its files come back: a change.
-  w.repos[p]!.unshift(release(p, "1.0.0"));
-  const r3 = await run(env(kv), at(3), f);
+  // Its files come back while still a prerelease: only the fingerprint changes.
+  w.repos[p]!.unshift({ ...release(p, "1.0.0"), prerelease: true });
+  assert.equal((await run(env(kv), at(3), f)).dispatched, true);
+  w.repos[p]![0].prerelease = false;
+  const r3 = await run(env(kv), at(4), f);
   assert.deepEqual([r3.state.repos[p].eligible?.version, r3.dispatched], ["1.0.0", true]);
   assert.equal(r3.state.repos[p].pinned?.pulled, false);
 });
@@ -434,8 +456,10 @@ test("watcher: a withdrawn eligible release makes the pin the highest again", as
   // A waiting tag withdrawn (a draft again) dispatches too, so its issue can close.
   w.repos[p]!.unshift(incomplete(p, "1.2.0"));
   assert.deepEqual(Object.keys((await run(env(kv), at(3), f)).state.repos[p].waiting), ["v1.2.0"]);
+  w.repos[p]![0] = incomplete(p, "1.3.0");
+  assert.equal((await run(env(kv), at(4), f)).dispatched, true, "one waiting tag replaced by another");
   w.repos[p]![0].draft = true;
-  const r2 = await run(env(kv), at(4), f);
+  const r2 = await run(env(kv), at(5), f);
   assert.deepEqual([r2.state.repos[p].waiting, r2.dispatched], [{}, true]);
 });
 
@@ -553,21 +577,21 @@ test("watcher: a repository needing every page and many asset rounds, while the 
   const tags = Array.from({ length: n }, (_, i) => incomplete(p, `1.${n - i}.0`));
   const junk = Array.from({ length: 2 * RECENT - n }, (_, i) => ({ tag: `nightly-${i}`, assets: {} }) as FakeRelease);
   w.repos[p]!.unshift(...tags, ...junk);
-  assert.ok(n > 24, "more than the old watch list held");
   w.pins.filmcraft = "v0.9.0"; // the pins' tree changes: a round of its own
-  let sweeps = 0;
+  let remembered = 0;
   const bound = Math.ceil(n / TAGS_PER_ROUND);
   for (let m = 1; m <= bound; m++) {
-    sweeps++;
     const r = await run(env(kv), at(m), f);
     if (!r.state.repos[p].error) break;
     assert.equal(r.state.repos[p].error?.kind, "budget");
     // Every remembered tag still matters, and the list only grows.
-    assert.ok((r.state.repos[p].watch ?? []).every((t) => tags.some((x) => x.tag === t)));
+    const watch = saved(kv).repos[p].watch ?? [];
+    assert.ok(watch.length > remembered, "each unfinished sweep saves more tags");
+    assert.ok(watch.every((t) => tags.some((x) => x.tag === t)));
+    remembered = watch.length;
   }
   const s = saved(kv).repos[p];
   assert.deepEqual([s.error, s.watch, Object.keys(s.waiting).length, s.eligible?.version], [undefined, undefined, n, "1.0.0"]);
-  assert.ok(sweeps <= bound, `${sweeps} sweeps`);
   assert.equal(WATCH_MAX, RELEASE_PAGES * RECENT);
 });
 
@@ -668,6 +692,17 @@ test("watcher: back-off: a rate limit isn't polled through, a long one is saved 
   w.override.set(GRAPHQL, () => new Response("bad token", { status: 401 }));
   const r5 = await run(env(kv), at(9), f);
   assert.deepEqual([r5.state.poll.error?.kind, r5.state.poll.retryAt], ["auth", undefined]);
+});
+
+test("watcher: a 403 rate limit with either Retry-After or an exhausted quota", async () => {
+  for (const headers of [new Headers({ "retry-after": "300" }),
+    new Headers({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(at(6).getTime() / 1000) })]) {
+    const { kv, w, f } = await started();
+    w.override.set(GRAPHQL, () => new Response(null, { status: 403, headers }));
+    await run(env(kv), at(1), f);
+    const poll = saved(kv).poll;
+    assert.deepEqual([poll.error?.kind, poll.retryAt], ["rate-limit", at(6).toISOString()]);
+  }
 });
 
 test("watcher: a follow-up that's rate limited keeps the back-off, and the repositories it was for keep their state", async () => {
@@ -797,9 +832,13 @@ test("watcher: while KV reads fail, it polls and dispatches every minute and nev
     assert.deepEqual([r.written, r.dispatched, eligible(r.state).photocraft], [false, true, "1.0.0"]);
   }
   assert.equal(w.dispatches.length, 3, "one a minute");
+  w.override.set(GRAPHQL, () => new Response(null, { status: 502 }));
+  await run(env(kv), at(4), f);
+  assert.equal(w.dispatches.length, 4, "a KV read failure dispatches even when polling fails too");
+  w.override.delete(GRAPHQL);
   assert.equal(kv.data.get(KEY), good, "the saved state is untouched");
   kv.failReads = false;
-  const r = await run(env(kv), at(4), f);
+  const r = await run(env(kv), at(5), f);
   assert.deepEqual([r.dispatched, r.state.repos.photocraft.eligible?.firstSeen], [false, t0.toISOString()]);
 });
 
@@ -813,8 +852,8 @@ test("watcher: a stored state of the wrong shape starts over", async () => {
 
 test("health: 404 without the token, and no KV read", async () => {
   const kv = new FakeKV();
-  for (const auth of [undefined, "Bearer wrong", "Bearer hh", "bearer h", "h"]) {
-    const res = await health(new Request("https://w/health", { headers: auth ? { authorization: auth } : {} }), env(kv));
+  for (const auth of [undefined, "Bearer wrong", "Bearer hh", "Bearer x", "bearer h", "h"]) {
+    const res = await worker.fetch(new Request("https://w/health", { headers: auth ? { authorization: auth } : {} }), env(kv));
     assert.equal(res.status, 404);
   }
   assert.equal((await health(new Request("https://w/other", { headers: { authorization: "Bearer h" } }), env(kv))).status, 404);
@@ -824,11 +863,42 @@ test("health: 404 without the token, and no KV read", async () => {
   assert.equal(kv.reads, 0);
   const { f } = world();
   await run(env(kv), t0, f);
-  const res = await health(new Request("https://w/health", { headers: { authorization: "Bearer h" } }), env(kv));
-  const body: any = await res.json();
-  assert.deepEqual([res.status, body.deployed, body.state.deployed, body.state.repos.photocraft.eligible.version], [200, "v1", "v1", "1.0.0"]);
+  const res = await worker.fetch(new Request("https://w/health", { headers: { authorization: "Bearer h" } }), env(kv));
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { deployed: "v1", state: saved(kv) }, "only deployment and saved state, no bindings");
   kv.failReads = true;
   assert.equal((await health(new Request("https://w/health", { headers: { authorization: "Bearer h" } }), env(kv))).status, 503);
+});
+
+test("health: unread repositories and stuck pin reads stall the watcher even with a fresh heartbeat", async () => {
+  const { kv } = await started();
+  const state = saved(kv);
+  const stalled = (why: RegExp) => {
+    const out = assess({ state }, null, {}, new Set(), t0);
+    assert.deepEqual(out.map((o) => o.kind), ["watcher-stalled"]);
+    assert.match(out[0].detail, why);
+  };
+  state.repos.photocraft.read = null;
+  stalled(/photocraft/);
+  state.repos.photocraft.read = t0.toISOString();
+  state.pins.error = { kind: "http", message: "502", since: at(-361).toISOString() };
+  stalled(/pins/);
+});
+
+test("health: lag starts at an hour, requires fresh writes and only follows back from this pin", async () => {
+  const { kv } = await started();
+  const state = saved(kv);
+  const r = state.repos.photocraft;
+  const check = (version: string) => assess({ state }, null,
+    { photocraft: { ...currentPin("photocraft")!, version, tag: `v${version}` } }, new Set(), t0).map((o) => o.kind);
+  r.eligible!.firstSeen = at(-59).toISOString();
+  assert.deepEqual(check("0.9.0"), ["watcher-healthy", "lag-ok"]);
+  r.eligible!.firstSeen = at(-60).toISOString();
+  assert.deepEqual(check("0.9.0"), ["watcher-healthy", "update-lag"]);
+  r.pinned!.pulled = true;
+  assert.deepEqual(check("1.1.0"), ["watcher-healthy", "lag-ok"]);
+  state.written = at(-31).toISOString();
+  assert.deepEqual(check("0.9.0"), ["watcher-stalled"]);
 });
 
 test("health: the backstop's reading keeps KV write health apart from each repository's freshness", async () => {

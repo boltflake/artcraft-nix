@@ -21,6 +21,7 @@ test("hosts in a page; a wildcard entry covers subdomains", () => {
   assert.deepEqual(hostsIn('<script src="https://www.googletagmanager.com/gtag/js"></script><a href="http://Example.ORG/x">'), ["example.org", "www.googletagmanager.com"]);
   assert.ok(listed("x.clarity.ms", list));
   assert.ok(!listed("clarity.ms.evil.example", list));
+  assert.ok(!listed("notclarity.ms", list));
 });
 
 test("a new host opens a finding per host and scope, with the pin's version; every listed host closes on the list alone", () => {

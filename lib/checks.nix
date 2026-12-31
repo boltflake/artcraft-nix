@@ -93,10 +93,17 @@ let
       chmod +x pkg/$font
       files 1 "$font: optional file is executable"
       chmod -x pkg/$font
+      chmod g+x pkg/$font
+      files 1 "$font: optional file is executable"
+      chmod g-x pkg/$font
       printf '\177ELF' > pkg/$font
       files 1 "$font: optional file is ELF"
       ln -sf ../../../bin/app pkg/$font
       files 1 "$font: optional file isn't a regular file"
+      ln -sfn ../../../bin pkg/$font
+      files 1 "$font: optional file isn't a regular file"
+      rm pkg/$font
+      files 1 "share/app/fonts/: an empty folder, which nothing declares"
       check 1 "app share/app/fonts/** and other $font can collide" aggregate ${collision}
       touch $out
     '';
@@ -140,8 +147,8 @@ let
         lib.sort (a: b: a < b) (rules.candidates ++ rules.notTopLevel)
         == lib.sort (a: b: a < b) (builtins.attrNames (removeAttrs packages [ "default" ]));
       "everything is under pkgs.artcraft-nix, as the flake builds it" = lib.all (
-        n: drv overlaid.artcraft-nix.${n} == ours n
-      ) releasePackages;
+        n: overlaid.artcraft-nix ? ${n} && drv overlaid.artcraft-nix.${n} == ours n
+      ) (releasePackages ++ names.tools);
       "a name nixpkgs doesn't have is ours at the top level" = lib.all (n: drv overlaid.${n} == ours n) (
         builtins.filter (n: !(plain ? ${n})) releasePackages
       );
@@ -214,16 +221,26 @@ let
     let
       d = self.packages.aarch64-darwin.default;
     in
-    conditions "unsupported" {
-      "aarch64-darwin's default says Linux only" =
-        d.name == "artcraft-nix-supports-Linux-only"
-        && lib.hasInfix "supports Linux only" (lib.last d.args);
-      "x86_64-darwin's too" =
-        self.packages.x86_64-darwin.default.name == "artcraft-nix-supports-Linux-only";
-      "plain `nix run` lists the apps and fails" =
-        lib.hasInfix "artcraft-nix-apps"
-          self.apps.${system}.default.program;
-    } "";
+    conditions "unsupported"
+      {
+        "aarch64-darwin's default says Linux only" =
+          d.name == "artcraft-nix-supports-Linux-only"
+          && lib.hasInfix "supports Linux only" (lib.last d.args);
+        "x86_64-darwin's too" =
+          self.packages.x86_64-darwin.default.name == "artcraft-nix-supports-Linux-only";
+      }
+      ''
+        status=0
+        ${self.apps.${system}.default.program} 2> list || status=$?
+        [ "$status" = 1 ] || { echo "plain nix run exited $status"; exit 1; }
+        for app in ${lib.escapeShellArgs (names.all ++ [ "doctor" ])}; do
+          grep -qxF "  nix run github:boltflake/artcraft-nix#$app" list || { echo "missing $app"; exit 1; }
+        done
+        status=0
+        ${lib.escapeShellArgs ([ "/bin/sh" ] ++ d.args)} 2> message || status=$?
+        [ "$status" = 1 ] || { echo "unsupported system exited $status"; exit 1; }
+        grep -qF "supports Linux only" message
+      '';
 
   # The flake template, instantiated with this flake as its artcraft-nix
   # input (as `nix flake init` would leave it, with a stand-in for the
@@ -282,6 +299,7 @@ let
         && !(tpl.inputs.artcraft-nix ? inputs);
       "it imports the user's configuration.nix and enables the apps" =
         host.programs.artcraft.enable && host.fileSystems."/".device == "/dev/sda1";
+      "it leaves the system-wide analytics block off" = !host.programs.artcraft.hostFileBlockAnalytics;
       "the whole system evaluates" = lib.hasSuffix ".drv" host.system.build.toplevel.drvPath;
       "a hardware configuration's own hostPlatform (mkDefault) wins over the template's fallback" =
         hostOther.nixpkgs.hostPlatform.system == other;
@@ -431,7 +449,10 @@ let
         # The usual case: /etc/nixos, a release from nixos-version, this
         # host's name, so a plain rebuild.
         reset
+        echo '# keep my settings' >> $etc/configuration.nix
+        cp $etc/configuration.nix $work/config-before
         run release 0
+        cmp $work/config-before $etc/configuration.nix
         wrote '    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";'
         wrote '      nixosConfigurations."my-box" = nixpkgs.lib.nixosSystem {'
         wrote '      # Build it with `sudo nixos-rebuild switch`.'
@@ -515,10 +536,26 @@ let
         hasnt "WARNING: as a flake"
 
         # Run again: flake.nix exists, nothing changes.
+        echo '# my edits' >> $etc/flake.nix
         cp $etc/flake.nix $work/before
         run exists 0
         has 'exists already'
         cmp $work/before $etc/flake.nix
+
+        # A dangling link still belongs to the user. A file created after
+        # the initial check (here, during branch detection) wins too.
+        reset
+        ln -s missing $etc/flake.nix
+        run dangling-flake 0
+        has 'exists already'
+        [ "$(readlink $etc/flake.nix)" = missing ] && [ ! -e $etc/missing ] || exit 1
+        reset
+        printf '#!${stdenv.shell}\ncp %s/before %s/flake.nix\ncat %s/version\n' $work $etc $work > $work/extra/nixos-version
+        chmod +x $work/extra/nixos-version
+        run concurrent-flake 1
+        has "couldn't create $etc/flake.nix"
+        cmp $work/before $etc/flake.nix
+        [ -z "$(find $etc -name '.flake.nix.*')" ]
 
         # nixos-unstable, from a channel build's version.
         reset
@@ -644,12 +681,13 @@ let
         [ ! -e $work/cdpath/conf/flake.nix ]
         rm -rf $work/cdpath
         reset
-        d="$work/my#conf"
-        mkdir -p "$d" && echo '{ }' > "$d/configuration.nix"
-        run hash-in-dir 1
-        has 'has a # or ? in it'
-        clean
-        rm -rf "$d"
+        for d in "$work/my#conf" "$work/my?conf"; do
+          mkdir -p "$d" && echo '{ }' > "$d/configuration.nix"
+          run reserved-in-dir 1
+          has 'has a # or ? in it'
+          clean
+          rm -rf "$d"
+        done
 
         # --dry-run prints and writes nothing.
         reset
@@ -964,7 +1002,8 @@ let
         mv $etc/configuration.nix $etc/real.nix
         ln -s real.nix $etc/configuration.nix
         run untracked-once 0
-        [ "$(grep -c 'real.nix' $work/out)" = 1 ] || { echo "real.nix listed more than once"; exit 1; }
+        count=$(grep -Fc 'real.nix' $work/out) || [ "$?" = 1 ]
+        [ "$count" = 1 ] || { echo "expected real.nix once, found $count"; exit 1; }
         hasnt "git doesn't track yet. Run:"
 
         # A git repository: flake.nix staged; untracked and ignored files

@@ -3,12 +3,12 @@
 // the hourly backstop. As in t3code-nix's ci.test.ts, adapted.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appParts, packageOf, STABLE_HALVES, stableHalf, testPart, TEST_PARTS } from "../scripts/lib/parts.ts";
-import { BRANCH_ONLY, checksApply, drvInstallables, inScope, PACKAGES, runSuite, type Nix } from "../scripts/ci/test.ts";
+import { BRANCH_ONLY, checksApply, drvInstallables, inScope, PACKAGES, runSuite, workingTree, type Nix } from "../scripts/ci/test.ts";
 import { merge } from "../scripts/ci/merge-parts.ts";
 import { decide, load, outcome, plan, verdict } from "../scripts/ci/narrow.ts";
 import * as narrowMod from "../scripts/ci/narrow.ts";
@@ -20,7 +20,7 @@ import { assess } from "../scripts/ci/health.ts";
 import { GitHub } from "../scripts/ci/gh.ts";
 import { equivalence, inHalf, regressions, runGroups, type StableNix } from "../scripts/ci/stable.ts";
 import { timing, tryRunAsync } from "../scripts/lib/util.ts";
-import { SOURCES } from "../shared/sources.ts";
+import { SOURCES, SYSTEMS } from "../shared/sources.ts";
 import { Fake } from "./fake-gh.ts";
 
 const ALL_CHECKS = [
@@ -73,18 +73,20 @@ test("runSuite: a build cut short (a timeout) leaves what it didn't build incomp
 
 test("runSuite: a check whose output didn't appear is built once more before it counts; an input alone evaluates main's too", () => {
   const built: string[][] = [];
-  const valid = new Set<string>();
+  const valid = new Set(["/o/pdfcraft-smoke-run"]);
   let evaluations = 0;
+  const forgot: string[] = [];
   const checks = Object.fromEntries(ALL_CHECKS.map((c) => [c, { out: `/o/${c}`, drv: `/d/${c}` }]));
   const nix: Nix = {
     names: () => Object.keys(checks),
     evaluate: (_s, rev) => { evaluations++; return rev !== undefined ? { ...checks, "photocraft-files": { out: "x", drv: "/other" } } : checks; },
     build: (cs) => { const names = cs.map((c) => c.out.slice(3)); built.push(names); for (const n of names) if (built.length > 1 || n !== "pdfcraft-smoke") valid.add(`/o/${n}`); },
     valid: (p) => valid.has(p),
-    forget: () => {},
+    forget: (path) => forgot.push(path),
   };
   const { result } = runSuite("pdfcraft", "x86_64-linux", undefined, nix);
   assert.equal(evaluations, 2);
+  assert.deepEqual(forgot, ["/o/pdfcraft-smoke-run"]);
   assert.deepEqual(built[1], ["pdfcraft-smoke"]);
   assert.deepEqual(result.failed, []);
   assert.ok(result.checked.includes("photocraft-files"), "its derivation isn't main's");
@@ -160,7 +162,7 @@ test("narrowing, from real results: main incomplete only on a check the marker's
 test("merge-parts: complete only with every part there and complete; failures the union", () => {
   const dir = mkdtempSync(join(tmpdir(), "parts-"));
   for (const part of TEST_PARTS) {
-    writeFileSync(join(dir, `result-candidate-x86_64-linux-${part}.json`), JSON.stringify({ set: "candidate", system: "x86_64-linux", part, complete: true, checked: [`${part}-a`], failed: part === "studio" ? ["artcraft-studio-smoke"] : [], drvs: {} }));
+    writeFileSync(join(dir, `result-candidate-x86_64-linux-${part}.json`), JSON.stringify({ set: "candidate", system: "x86_64-linux", part, tree: "T", complete: true, checked: [`${part}-a`], failed: part === "studio" ? ["artcraft-studio-smoke"] : [], drvs: {} }));
     if (part !== "flake") writeFileSync(join(dir, `result-candidate-aarch64-linux-${part}.json`), JSON.stringify({ set: "candidate", system: "aarch64-linux", part, complete: true, checked: [], failed: [], drvs: {} }));
   }
   merge(dir, () => {});
@@ -168,6 +170,9 @@ test("merge-parts: complete only with every part there and complete; failures th
   const a = JSON.parse(readFileSync(join(dir, "result-candidate-aarch64-linux.json"), "utf8"));
   assert.deepEqual([x.complete, x.failed], [true, ["artcraft-studio-smoke"]]);
   assert.equal(a.complete, false, "a part is missing");
+  writeFileSync(join(dir, "result-candidate-x86_64-linux-flake.json"), JSON.stringify({ ...x, part: "flake", tree: "other" }));
+  merge(dir, () => {});
+  assert.equal(load(dir).get("candidate")!.get("x86_64-linux")!.complete, false, "mixed trees");
 });
 
 test("narrowing: a passing candidate needs none; with one input only main is tested, and its result is the candidate's", () => {
@@ -220,6 +225,8 @@ test("an input alone inherits main's verdict for each check it skipped, so main'
 test("a failure on one system while the other's result is missing is incomplete, never a hold; a result of another tree doesn't count", () => {
   const one = load(results({ "candidate@x86_64-linux": { failed: ["x"] } }));
   assert.equal(outcome(one, "candidate"), "incomplete");
+  const arm = load(results({ "candidate@x86_64-linux": {}, "candidate@aarch64-linux": { failed: ["aggregate"] } }));
+  assert.equal(verdict(inputs, arm, "candidate", ["photocraft", "figcraft"]).ok, false);
   const wrongTree = load(results(both("candidate", { tree: "other" })));
   assert.equal(outcome(wrongTree, "candidate", new Map([["candidate", "expected"]])), "incomplete");
   assert.equal(outcome(wrongTree, "candidate", new Map([["candidate", "other"]])), "pass");
@@ -289,6 +296,8 @@ test("issues: incomplete-release closes with the reason", async () => {
   assert.match(incompleteReason("0.24.0", "0.23.1"), /withdrawn/);
   const gh = new Fake();
   await apply([{ kind: "incomplete-release", repo: "figcraft", version: "0.19.0", detail: "missing x" }], gh, new Date("2026-11-22T00:00:00Z"));
+  await apply([{ kind: "incomplete-ok", repo: "figcraft", version: "0.18.0", detail: "" }], gh, at(30));
+  assert.equal(gh.issueList[0].state, "open");
   await apply([{ kind: "incomplete-ok", repo: "figcraft", version: "0.19.0", detail: "" }], gh, new Date("2026-11-22T01:00:00Z"));
   const [issue] = gh.issueList;
   assert.equal(issue.state, "closed");
@@ -315,6 +324,49 @@ function candidateRepo() {
   g("commit", "-q", "-m", "base");
   return { dir, g };
 }
+
+test("candidate: the working tree and the expected tree agree on exactly the chosen inputs", async () => {
+  const { make, apply: copy } = await import("../scripts/ci/candidate.ts");
+  const { dir, g } = candidateRepo();
+  const old = process.cwd();
+  process.chdir(dir);
+  try {
+    writeFileSync("flake.lock", JSON.stringify({ nodes: { nixpkgs: { locked: { rev: "bbb" } } } }));
+    writeFileSync("versions/nixpkgs-stable.json", JSON.stringify({ rev: "ccc" }));
+    assert.deepEqual(make("out"), ["nixpkgs", "nixpkgs-stable"]);
+    const expected = narrowMod.expectedTrees("out", ["nixpkgs"]);
+    assert.equal(expected.get("main"), g("rev-parse", "HEAD^{tree}"));
+    assert.equal(expected.get("candidate"), workingTree());
+    assert.equal(expected.get("final"), expected.get("nixpkgs"));
+    assert.notEqual(expected.get("final"), expected.get("candidate"));
+    writeFileSync("held.json", JSON.stringify([{ repo: "nixpkgs-stable", version: "ccc", fingerprint: "ccc" }]));
+    process.env.HELD_JSON = join(dir, "held.json");
+    assert.deepEqual(make("filtered"), ["nixpkgs"]);
+    assert.equal(workingTree(), expected.get("final"));
+    g("checkout", "--", "flake.lock");
+    copy("out", "nixpkgs-stable");
+    assert.equal(workingTree(), expected.get("nixpkgs-stable"));
+  } finally {
+    process.chdir(old);
+    delete process.env.HELD_JSON;
+  }
+});
+
+test("gate: a queued run may pick up new pins, but a change to the workflow or its code needs a fresh run", async () => {
+  const { current } = await import("../scripts/ci/gate.ts");
+  const { dir, g } = candidateRepo();
+  const old = process.cwd();
+  process.chdir(dir);
+  try {
+    for (const path of ["versions", ".github", "scripts", "shared"]) {
+      mkdirSync(path, { recursive: true });
+      writeFileSync(join(path, "change"), "new");
+      g("add", path);
+      g("commit", "-q", "-m", path);
+      assert.equal(current("HEAD^", "HEAD"), path === "versions", path);
+    }
+  } finally { process.chdir(old); }
+});
 
 test("candidate: a held release (its fingerprint) is left out unless every input is held; a held version with new assets isn't held", async () => {
   const { make } = await import("../scripts/ci/candidate.ts");
@@ -369,12 +421,20 @@ test("candidate: an input whose only change is main's release's marker says so",
 
 test("candidate: the stable snapshot never changes in resolve", async () => {
   const { make } = await import("../scripts/ci/candidate.ts");
-  const { dir } = candidateRepo();
+  const { dir, g } = candidateRepo();
   mkdirSync(join(dir, "versions", "stable"));
   writeFileSync(join(dir, "versions", "stable", "photocraft.json"), "{}");
   const old = process.cwd();
   process.chdir(dir);
-  try { assert.throws(() => make(join(dir, "out")), /only the publish job/); } finally { process.chdir(old); }
+  try {
+    assert.throws(() => make("out"), /only the publish job/);
+    const path = "versions/stable/photocraft.json";
+    execFileSync("cp", ["versions/photocraft.json", path]);
+    g("add", path);
+    g("commit", "-q", "-m", "snapshot");
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), version: "9.9.9" }));
+    assert.throws(() => make("out"), /only the publish job/);
+  } finally { process.chdir(old); }
 });
 
 test("candidate: with nothing else new, a snapshot lagging main's pins (a marker too) is the stable-snapshot input; once equal, stable-current", async () => {
@@ -441,6 +501,12 @@ test("NixOS stable: moveOf says whether its verdict is decided; open stable-behi
   put("x86_64-linux", "next", { failed: ["stable-next-photocraft-smoke"], equivalent: true });
   const m = moveOf(dir, "final", "T");
   assert.deepEqual([m.move, m.decided], [false, true]);
+  put("x86_64-linux", "next", { equivalent: true });
+  assert.equal(moveOf(dir, "final", "T").move, true);
+  put("aarch64-linux", "next", { equivalent: true, tree: "stale" });
+  assert.equal(moveOf(dir, "final", "T").move, false);
+  put("aarch64-linux", "next", { equivalent: false, equivalence: "changed derivation" });
+  assert.equal(moveOf(dir, "final", "T").move, false);
   const gh = new Fake();
   await apply([{ kind: "stable-behind", repo: null, version: null, detail: "lags", fingerprint: "tree:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }], gh, new Date("2026-11-22T00:00:00Z"));
   assert.deepEqual(stuckTrees(gh.issueList as any), ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]);
@@ -514,8 +580,26 @@ test("automerge: branch CI runs every action it may land, and every file pins it
     assert.ok(ref && more.length === 0, `branch CI runs ${action} at one SHA`);
     for (const [f, uses] of files) for (const u of refs(uses, action)) assert.equal(u, ref, f);
   }
+  const steps = yaml(join(root, "actions", "setup", "action.yml")).runs.steps;
+  const node = steps.find((s: any) => s.uses?.startsWith("actions/setup-node@"));
+  assert.equal(condition(node), "inputs.nix!='true'");
   const oneCommit = workflows().find(([f]) => f === "ci.yml")![1].jobs["one-commit"].steps;
   assert.ok(oneCommit.some((s: any) => s.uses === "./.github/actions/setup" && s.with.nix === false), "setup's non-Nix path");
+});
+
+test("GitHub client: an issue is created with the label the next run reads", async (t) => {
+  const gh = new GitHub("o/r", "token");
+  let saved: { labels: string[] } | undefined;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (init.method === "POST") {
+      saved = { number: 1, state: "open", ...JSON.parse(String(init.body)) };
+      return Response.json(saved);
+    }
+    const label = new URL(url).searchParams.get("labels") ?? "";
+    return Response.json(saved?.labels?.includes(label) ? [saved] : []);
+  });
+  await apply([failed("1", "smoke")], gh, at(0));
+  assert.deepEqual(heldReleases(await gh.issues()), [{ repo: "vectorcraft", version: "1", fingerprint: "fp-1" }]);
 });
 
 test("GitHub client: retry transient reads, with bounded waits and a fresh timeout", async (t) => {
@@ -631,7 +715,7 @@ test("health: a timed send's auth error is watcher-auth without watcher-healthy 
 test("NixOS stable in branch CI: only failures the branch introduces count; incomplete counts", () => {
   const r = (failed: string[], complete = true) => ({ set: "b", system: "x", group: "stable" as const, complete, failed });
   assert.deepEqual(regressions(r(["a", "b"]), r(["a"])), ["b"]);
-  assert.deepEqual(regressions(r(["a"]), r([], false)), ["a"]);
+  assert.deepEqual(regressions(r(["a"]), r(["a"], false)), ["a"]);
   assert.deepEqual(regressions(r([], false), null), ["(incomplete)"]);
 });
 
@@ -795,6 +879,7 @@ test("equivalence: judged on the build's stable-next evaluation, one evaluation 
     assert.deepEqual([at.equivalent, at.asked], [true, []]);
     const ok = await judge(behind);
     assert.deepEqual([ok.equivalent, ok.unknown, ok.asked], [true, undefined, ["before", "after", "stable"]]);
+    assert.equal((await judge(behind, { after: { ...good.after, added: c("z") } })).equivalent, false);
     const changed = await judge(behind, { after: { x: c("y") } });
     assert.deepEqual([changed.equivalent, changed.unknown, changed.why], [false, undefined, "moving the snapshot changes default checks: x"]);
     for (const [stable, differ] of [[{ "stable-a": c("a"), "stable-b": c("z") }, "b"], [{ "stable-a": c("a") }, "b"], [{ ...good.stable, "stable-c": c("c") }, "c"]] as const) {
@@ -838,6 +923,61 @@ test("branch CI: `tested` needs every other job, and reads every part and half t
   // The plan runs 20 jobs at once.
   const count = (j: any) => Object.values(j.strategy?.matrix ?? {}).reduce((n: number, v: any) => n * v.length, 1);
   assert.ok(Object.entries(jobs).filter(([j]) => !["one-commit", "tested"].includes(j)).reduce((n, [, j]) => n + count(j), 0) <= 20);
+});
+
+test("branch CI: the status reflects failures in the downloaded results, even when every job succeeded", () => {
+  const { jobs } = new Map(workflows()).get("ci.yml");
+  const post = jobs.tested.steps.at(-1);
+  const cwd = mkdtempSync(join(tmpdir(), "tested-"));
+  mkdirSync(join(cwd, "results"));
+  const write = (name: string, r: object) => writeFileSync(join(cwd, "results", name + ".json"), JSON.stringify(r));
+  for (const system of SYSTEMS) {
+    for (const part of TEST_PARTS) write(`result-branch-${system}-${part}`, { complete: true, failed: [] });
+    for (const group of ["stable", "next"]) for (const half of STABLE_HALVES) write(`stable-branch-${system}-${group}-${half}`, { branch: [] });
+  }
+  const status = (pass: boolean) => {
+    const r = spawnSync("bash", ["-e", "-c", 'gh() { echo "$@"; }\n' + post.run], { cwd, encoding: "utf8", timeout: 5000,
+      env: { PATH: process.env.PATH, ONE_COMMIT: "success", TEST: "success", EXTRAS: "success", STABLE: "success", DOWNLOAD: "success", SHA: "head" } });
+    assert.equal(r.status, pass ? 0 : 1, r.stderr);
+    assert.ok(r.stdout.includes(`state=${pass ? "success" : "failure"}`) && r.stdout.includes("context=tested"), r.stdout);
+  };
+  status(true);
+  write("result-branch-aarch64-linux-studio", { complete: true, failed: ["artcraft-studio-smoke"] });
+  status(false);
+  write("result-branch-aarch64-linux-studio", { complete: true, failed: [] });
+  write("stable-branch-x86_64-linux-next-half2", { branch: ["stable-next-aggregate"] });
+  status(false);
+});
+
+test("workflows: publish waits for final and requires a passing verdict; only the writers can write", () => {
+  const all = new Map(workflows());
+  const update = all.get("update.yml");
+  const { publish, issues } = update.jobs;
+  assert.ok(publish.needs.includes("final"));
+  const push = publish.steps.find((s: any) => s.run?.includes("scripts/ci/publish.ts"));
+  assert.equal(condition(push), "steps.verdict.outputs.ok=='true'");
+  assert.deepEqual(update.permissions, { contents: "read" });
+  assert.deepEqual(publish.permissions, { contents: "write", statuses: "write", actions: "write" });
+  assert.deepEqual(issues.permissions, { issues: "write" });
+  assert.deepEqual(all.get("tooling.yml").jobs.check.permissions, { contents: "read", issues: "write" });
+  for (const job of ["test", "narrow-plan", "narrow", "decide", "final", "studio-hosts"]) {
+    assert.deepEqual(update.jobs[job].permissions ?? update.permissions, { contents: "read" }, job);
+  }
+});
+
+test("deploy-watcher: roll back a failed deployment only if it is still live", () => {
+  const { steps } = new Map(workflows()).get("deploy-watcher.yml").jobs.deploy;
+  const rollback = steps.find((s: any) => s.run?.includes("wrangler rollback ")).run;
+  const mock = `wrangler() {
+    if [ "$1" = deployments ]; then echo '{"versions":[{"version_id":"live"}]}'
+    else echo "$1 $2"; fi
+  }`;
+  for (const version of ["live", "superseded", ""]) {
+    const r = spawnSync("bash", ["-e", "-c", mock + "\n" + rollback], { encoding: "utf8", timeout: 5000,
+      env: { PATH: process.env.PATH, NEW: version, PREVIOUS: "old" } });
+    assert.equal(r.status, 1, r.stderr);
+    assert.deepEqual(r.stdout.split("\n").filter((l) => l.startsWith("rollback ")), version === "live" ? ["rollback old"] : []);
+  }
 });
 
 test("health: update-lag only from a repository read fresh and without error; none eligible is lag-ok", () => {
@@ -991,7 +1131,15 @@ test("NixOS stable: a result without its tree, or of another tree, doesn't count
   const two = [inputs[0], stableInput];
   const v = verdict(two, load(f), "final", ["photocraft", "nixpkgs-stable"]);
   assert.deepEqual([v.ok, v.observations.map((o) => o.kind)], [false, ["update-failed"]], "no baseline: incomplete, nothing held");
+  stableResults(f, "final");
+  const publishable = () => verdict(two, load(f), "final", ["photocraft", "nixpkgs-stable"]).ok;
+  assert.equal(publishable(), false, "even a clean final needs the baseline");
   stableResults(f, "main", ["stable-gridcraft-smoke"]);
+  stableResults(f, "final", ["stable-gridcraft-smoke"]);
+  const opposite = load(f);
+  opposite.stable!.get("final")!.get("x86_64-linux")!.failed = [];
+  opposite.stable!.get("main")!.get("aarch64-linux")!.failed = [];
+  assert.equal(verdict(two, opposite, "final", ["photocraft", "nixpkgs-stable"]).ok, false, "new on ARM");
   assert.equal(verdict(two, load(f), "final", ["photocraft", "nixpkgs-stable"]).ok, true, "main has that failure too");
 });
 
@@ -1009,6 +1157,8 @@ test("held.ts's file: a malformed existing file is an error, never an empty hold
   const { readHeld } = await import("../scripts/ci/held.ts");
   const dir = mkdtempSync(join(tmpdir(), "held-bad-"));
   writeFileSync(join(dir, "h.json"), JSON.stringify({ holds: {} }));
+  assert.throws(() => readHeld(join(dir, "h.json")), /isn't a held-releases file/);
+  writeFileSync(join(dir, "h.json"), JSON.stringify({ holds: [{ repo: "a", version: "1" }] }));
   assert.throws(() => readHeld(join(dir, "h.json")), /isn't a held-releases file/);
   writeFileSync(join(dir, "old.json"), JSON.stringify([{ repo: "a", version: "1", fingerprint: "f" }]));
   assert.equal(readHeld(join(dir, "old.json")).holds.length, 1);
@@ -1069,6 +1219,7 @@ test("status: a pin the watcher saw pulled (a prerelease again) counts as gone",
 
 // Each workflow as parsed YAML (yq, in the unit check's inputs), so a test
 // reads its jobs and steps however they're written.
+const condition = (step: { if: string }) => step.if.replace(/\s+|\$\{\{|\}\}/g, "");
 function yaml(file: string): any {
   return JSON.parse(execFileSync("yq", ["-o=json", ".", file], { encoding: "utf8" }));
 }
@@ -1187,6 +1338,30 @@ const failed = (version: string, detail: string, fingerprint = `fp-${version}`) 
 const passed = (version: string) => ({ kind: "pass", repo: "vectorcraft", version, detail: "" });
 const statesOf = (gh: Fake) => gh.issueList.map((i) => i.state);
 
+test("issues: same-run failures win over recovery and a missing package list entry cannot clear a nixpkgs hold", async () => {
+  const gh = new Fake();
+  const revisions = ["nixpkgs", "nixpkgs-stable"];
+  await apply(revisions.map((repo) => ({ ...failed("new", "build"), repo })), gh, at(0));
+  const main = revisions.map((repo) => ({ kind: "on-main", repo, version: "old", detail: "" }));
+  await apply([...main, failed("1", "smoke"), passed("1")], gh, at(1), "", new Set(["vectorcraft"]));
+  assert.deepEqual(statesOf(gh), ["open", "open", "open"]);
+  await apply([{ ...main[0], version: "new" }, passed("1")], gh, at(2));
+  assert.deepEqual(statesOf(gh), ["closed", "open", "closed"]);
+});
+
+test("issues: three distinct healthy checks in a row close the watcher issues", async () => {
+  const gh = new Fake();
+  const check = (m: number, kind = "watcher-healthy") =>
+    apply([{ kind, repo: null, version: null, detail: "" }], gh, at(m), "", null, at(m).toISOString());
+  await check(0, "watcher-stalled");
+  await check(1);
+  await check(2, "watcher-auth");
+  for (const m of [3, 3, 4]) await check(m);
+  assert.deepEqual(statesOf(gh), ["open", "open"]);
+  await check(5);
+  assert.deepEqual(statesOf(gh), ["closed", "closed"]);
+});
+
 test("issues: a recurrence opens a new issue and leaves the closed one untouched", async () => {
   const gh = new Fake();
   await apply([failed("0.24.0", "vectorcraft-files")], gh, at(0), "https://run/1", null, at(0).toISOString());
@@ -1284,10 +1459,16 @@ test("workflows: a run whose main moved skips narrowing and starts again; landin
   assert.equal(jobs["narrow-plan"].outputs.moved, "${{ steps.moved.outputs.moved }}");
   const steps: any[] = jobs.reconcile.steps;
   const index = (what: string) => steps.findIndex((s) => (s.run ?? s.uses).includes(what));
-  assert.ok(index("reconcile.ts") < index("moved.ts") && index("moved.ts") < index("upload-artifact"), "after the repairs, before the upload");
+  assert.ok(index("reconcile.ts") >= 0 && index("reconcile.ts") < index("moved.ts") && index("moved.ts") < index("upload-artifact"), "after the repairs, before the upload");
   assert.match(steps[index("moved.ts")].if, /!cancelled\(\) && .*inputs != '' && \(needs\.publish\.result != 'success' \|\| needs\.publish\.outputs\.ok != 'true'\)/);
   assert.equal(steps[index("moved.ts")].env.MOVED, "${{ needs.narrow-plan.outputs.moved }}");
   assert.ok(jobs.reconcile.needs.includes("narrow-plan"));
   const landed = all.get("landed.yml");
-  assert.deepEqual([landed.on.push, landed.jobs.dispatch.if, landed.jobs.dispatch.permissions], [{ branches: ["main"] }, "vars.UPDATES == 'true'", { actions: "write" }]);
+  const dispatch = landed.jobs.dispatch.steps.find((s: any) => s.run?.includes("gh workflow"));
+  const args = execFileSync("bash", ["-e", "-c", 'gh() { echo "$@"; }\n' + dispatch.run], {
+    encoding: "utf8", timeout: 5000, env: { PATH: process.env.PATH, GITHUB_REPOSITORY: "o/r" },
+  }).trim().split(/\s+/);
+  assert.deepEqual(args.slice(0, 3), ["workflow", "run", "update.yml"]);
+  assert.ok(args.includes("--ref") && args[args.indexOf("--ref") + 1] === "main");
+  assert.deepEqual([landed.on.push, condition(landed.jobs.dispatch), landed.jobs.dispatch.permissions], [{ branches: ["main"] }, "vars.UPDATES=='true'", { actions: "write" }]);
 });

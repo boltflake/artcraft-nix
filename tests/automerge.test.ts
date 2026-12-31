@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   ALLOWED_ACTIONS,
+  GitHubAutomerge,
   CI_WORKFLOW_PATH,
   SETUP_ACTION_PATH,
   automerge,
@@ -144,7 +145,9 @@ test("diffTrees: accepts in-place 100644 edits to workflows and composite action
     ],
   });
 
-  assert.equal(diffTrees({ truncated: true, entries: [] }, { truncated: false, entries: [] }).ok, false);
+  const tree = (sha: string, truncated: boolean) => ({ truncated, entries: [{ path: CI_WORKFLOW_PATH, mode: "100644", type: "blob", sha }] });
+  assert.equal(diffTrees(tree("a", true), tree("b", false)).ok, false);
+  assert.equal(diffTrees(tree("a", false), tree("b", true)).ok, false);
   assert.equal(diffTrees(
     { truncated: false, entries: [{ path: CI_WORKFLOW_PATH, mode: "100644", type: "blob", sha: "a" }] },
     { truncated: false, entries: [{ path: CI_WORKFLOW_PATH, mode: "100644", type: "blob", sha: "a" }] },
@@ -370,6 +373,7 @@ test("automerge: refuses on every failed precondition without merging", async ()
     ["wrong committer", (f) => { f.commit.committerLogin = "someone"; }],
     ["unverified commit", (f) => { f.commit.verified = false; }],
     ["missing tested status", (f) => { f.statuses = []; }],
+    ["only an unrelated check passed", (f) => { f.statuses = [{ context: "tested", state: "failure" }, { context: "lint", state: "success" }]; }],
     ["failing tested status", (f) => { f.statuses = [{ context: "tested", state: "failure" }]; }],
     ["main moved past parent", (f) => { f.mainSha = SHA_D; }],
     ["main ruleset not strict", (f) => {
@@ -411,6 +415,16 @@ test("automerge: refuses on every failed precondition without merging", async ()
     assert.equal(res.merged, false, `expected refusal for: ${label}`);
     assert.deepEqual(f.mergedCalls, [], `must not merge on: ${label}`);
   }
+});
+
+test("automerge: the merge request is conditional on the tested head", async (t) => {
+  const requests: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    requests.push([init.method, url, JSON.parse(String(init.body))]);
+    return Response.json({ merged: true });
+  });
+  await new GitHubAutomerge("o/r", "token").mergeRebase(61, HEAD_SHA);
+  assert.deepEqual(requests, [["PUT", "https://api.github.com/repos/o/r/pulls/61/merge", { merge_method: "rebase", sha: HEAD_SHA }]]);
 });
 
 test("automerge: API errors throw instead of silently refusing", async () => {

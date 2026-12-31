@@ -49,12 +49,18 @@ let
         cfg
       ];
     }).config;
+  # Exercise the flake's wiring too. Give the exported module this suite's
+  # sets, so stable-next tests the proposed snapshot and the default suite
+  # never fetches stable.
   moduleFor =
     ours':
-    import ../nixos/module.nix {
-      packages.${system} = if onStable then self.packages.${system} else ours';
-      stable.${system} = if onStable then ours' else { };
-    };
+    ((import ../flake.nix).outputs {
+      nixpkgs = { inherit lib; };
+      self = {
+        packages.${system} = if onStable then self.packages.${system} else ours';
+        legacyPackages.${system}.stable = if onStable then ours' else { };
+      };
+    }).nixosModules.default;
   eval = evalWith (moduleFor set);
   # The same configuration without the module (its options' values unset).
   evalPlain = cfg: evalWith { } cfg;
@@ -64,7 +70,8 @@ let
   ours = set;
   # Today's availability: a package whose files upstream deleted is never
   # installed, so the expectations leave it out.
-  available = n: ours ? ${n} && !(ours.${n}.meta.unavailable or false);
+  availableIn = pkgSet: n: pkgSet ? ${n} && !(pkgSet.${n}.meta.unavailable or false);
+  available = availableIn ours;
   desktop = builtins.filter available names.desktop;
   someApp = lib.findFirst available "gridcraft" names.appNames;
   installedNames =
@@ -133,6 +140,19 @@ let
   );
 
   on = cfg: eval (lib.recursiveUpdate stableOpt cfg);
+  doctorOnly =
+    apps: excludeApps:
+    let
+      c = evalWith (moduleFor marked) (
+        lib.recursiveUpdate stableOpt {
+          programs.artcraft = {
+            enable = true;
+            inherit apps excludeApps;
+          };
+        }
+      );
+    in
+    installedNames c == expectInstalled [ ] && !c.hardware.graphics.enable;
   userHosts = {
     networking.hosts."0.0.0.0" = [ "ads.example" ];
     networking.hosts."::" = [ "ads.example" ];
@@ -176,6 +196,9 @@ let
         programs.artcraft.enable = true;
         programs.artcraft.excludeApps = [ "artcraft-studio" ];
       }) == expectInstalled (lib.remove "artcraft-studio" desktop);
+    "empty apps: only the doctor, without graphics" = doctorOnly [ ] [ ];
+    "excludeApps applies to an explicit selection" = doctorOnly [ someApp ] [ someApp ];
+    "unavailable app alone: only the doctor, without graphics" = doctorOnly [ "gridcraft" ] [ ];
     "disabled: installs nothing" =
       installedNames (on {
         programs.artcraft.apps = [ "photocraft" ];
@@ -195,9 +218,17 @@ let
         p = lib.findFirst (x: lib.getName x == someApp) null c.environment.systemPackages;
       in
       p != null && p.drvPath == ours.${someApp}.drvPath;
+    "the suite links exactly the available desktop packages" =
+      sorted (map (p: p.drvPath) ours.default.paths) == sorted (map (n: ours.${n}.drvPath) desktop);
+    "when both are installed, PdfCraft's CLI with OCR wins" =
+      !(available "pdfcraft" && available "pdfcraft-cli")
+      ||
+        (ours.pdfcraft.meta.priority or lib.meta.defaultPriority)
+        < (ours.pdfcraft-cli.meta.priority or lib.meta.defaultPriority);
     "unavailable (real markers): left out with a warning, also when apps names them; the rest install" =
       installedNames goneCfg == expectInstalled (
-        builtins.filter available [
+        # `marked` replaces any marker figcraft has today.
+        builtins.filter (availableIn marked) [
           "figcraft"
           "photocraft"
         ]
@@ -229,6 +260,11 @@ let
           ];
 
     # fonts
+    "the free font set defaults to all three groups" =
+      let
+        inherit (import ./fonts.nix) groups;
+      in
+      ours.fonts.passthru.entries == sorted (groups.metric ++ groups.lookalikes ++ groups.defaults);
     "fonts: by default the free groups, no unfree font and no warning (without allowUnfree)" =
       let
         c = on { programs.artcraft.enable = true; };
@@ -336,6 +372,11 @@ let
       in
       lib.hasSuffix "-artcraft-nix-font-folder-all" (toString (folderOf c))
       &&
+        c.environment.etc."artcraft-nix/role-fonts/carlito".source == "${pkgs.carlito}/share/fonts/truetype"
+      &&
+        withDejavu.environment.etc."artcraft-nix/role-fonts/dejavu".source
+        == "${pkgs.dejavu_fonts}/share/fonts/truetype"
+      &&
         fontRules c == [
           "d /usr/local/share/fonts - - - - -"
           "L /usr/local/share/fonts/artcraft-nix - - - - /etc/artcraft-nix/fonts"
@@ -393,6 +434,17 @@ let
       && ourFonts none == ourFonts ours';
 
     # analytics-hosts
+    "analytics-hosts: only the requested block sets the doctor's marker" =
+      let
+        markerFor = c: c.environment.etc."artcraft-nix/analytics-block".text or null;
+      in
+      markerFor (on {
+        programs.artcraft.hostFileBlockAnalytics = true;
+      }) == "${toString blocked}\n"
+      &&
+        markerFor (on {
+          programs.artcraft.enable = true;
+        }) == null;
     "analytics-hosts: on adds exactly the blocked names at 0.0.0.0 and ::" =
       let
         h = hostsOf (on {

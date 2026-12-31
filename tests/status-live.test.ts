@@ -40,6 +40,7 @@ test("health: the heartbeat, each repository's freshness and errors, and the che
   assert.equal(upstream({ state: { repos: {} } }, NOW), null, "not a reply the backstop can read");
   assert.equal(upstream(health({ photocraft: "1.0.0" }, "2026-11-13T11:20:00Z"), NOW), null, "a stale heartbeat: nothing can be trusted");
   assert.equal(upstream(health({ photocraft: "1.0.0" }, "2026-11-13T12:06:00Z"), NOW), null, "too far ahead of our clock");
+  assert.equal(upstream(health({ photocraft: "1.0.0<bad>" }), NOW)!.versions.size, 0);
   const up = upstream(health({ photocraft: ["1.0.0", "2026-11-13T11:40:00Z"], vectorcraft: ["2.0.0", "2026-11-13T11:57:00Z"],
     pdfcraft: ["3.0.0", undefined, failing], figcraft: ["1.0.0", "2026-11-13T11:00:00Z"], lightcraft: null, nonsense: "9.9.9" }), NOW)!;
   assert.deepEqual([...up.versions], [["photocraft", "1.0.0"], ["vectorcraft", "2.0.0"]], "an error, a stale read and no eligible release give no version");
@@ -66,6 +67,8 @@ test("live: testing from the newest unfinished run's candidate, before held", ()
     { id: 3, created: "2026-11-13T11:40:00Z", inputs: [{ name: "photocraft", version: "0.23.1" }] }];
   const s = states(pins, health({ photocraft: "0.23.3" }), runs, [issue(9, "test-failed", "photocraft", "0.23.3")])!;
   assert.deepEqual(s.photocraft, { state: "testing", version: "0.23.3", since: "2026-11-13T11:30:00.000Z", link: "https://github.com/o/r/actions/runs/2" });
+  runs[0].created = runs[1].created;
+  assert.equal(states(pins, health({ photocraft: "0.23.3" }), runs)!.photocraft.version, "0.23.3", "higher run id breaks a tie");
 });
 
 test("live: held, and which issue explains it", () => {
@@ -140,6 +143,8 @@ test("live: the stable snapshot's issues explain nothing about main's pin", () =
   const stableIssue = { ...issue(60, "resolve-failed", "materialcraft", null), channel: "stable" };
   assert.equal(states(pins, h, [], [stableIssue])!.materialcraft.state, "pulled");
   assert.equal(states(pins, h, [], [issue(61, "resolve-failed", "materialcraft", null)])!.materialcraft.state, "held");
+  const stableHold = { ...issue(62, "test-failed", "materialcraft", "0.4.1"), channel: "stable" };
+  assert.equal(states(pins, health({ materialcraft: "0.4.1" }), [], [stableHold])!.materialcraft.state, "current");
 });
 
 test("live: an integrity issue for the record (no fingerprint) holds nothing", () => {
@@ -216,7 +221,16 @@ test("reads: issue markers, validated", async () => {
   assert.deepEqual(await readIssues("o/r", "tok", f as any), [{ number: 1, kind: "test-failed", repo: "figcraft", version: "0.18.2", channel: null }, { number: 4, kind: "stable-behind", repo: "lightcraft", version: "0.21.1", channel: null }]);
   assert.equal(urls.length, 2, "a short page ends the listing");
   assert.ok(urls[0].startsWith("https://api.github.com/repos/o/r/issues?labels=artcraft-nix&state=open&per_page=100&page=1"));
-  await assert.rejects(readIssues("o/r", "tok", (async () => new Response("", { status: 500 })) as any));
+  await assert.rejects(readIssues("o/r", "tok", async () => Response.json([], { status: 500 })), /HTTP 500/);
+});
+
+test("reads: stop after ten full pages of issues", async () => {
+  let pages = 0;
+  await readIssues("o/r", "tok", async () => {
+    assert.ok(++pages <= 10, "issue request budget exceeded");
+    return Response.json(Array(100).fill({}));
+  });
+  assert.equal(pages, 10);
 });
 
 // A zip in memory: entries stored (0) or deflated (8), optionally a symlink,
@@ -335,6 +349,7 @@ test("reads: a zip over the cap is refused, read or streamed", async () => {
 test("reads: unfinished runs on main, dry runs left out, one bad artifact ignored alone", async () => {
   const good = zip([{ name: "inputs.json", data: INPUTS }]);
   const calls: string[] = [];
+  const downloads: [string, string | null][] = [];
   const f = async (url: string, init?: RequestInit) => {
     calls.push(url);
     const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
@@ -366,11 +381,11 @@ test("reads: unfinished runs on main, dry runs left out, one bad artifact ignore
     if (url.endsWith("/runs/5/artifacts?name=candidate&per_page=100")) return json({ artifacts: [{ id: 50, created_at: "2026-11-13T11:50:00Z", expired: false }] });
     if (url.endsWith("/artifacts/50/zip")) return new Response(new Uint8Array(good), { status: 200, headers: { "content-length": String(MAX_ZIP + 1) } });
     if (url.endsWith("/artifacts/11/zip")) {
-      assert.equal(init?.redirect, "manual");
+      downloads.push([init?.redirect ?? "follow", new Headers(init?.headers).get("authorization")]);
       return new Response(null, { status: 302, headers: { location: "https://storage.example/11" } });
     }
     if (url === "https://storage.example/11") {
-      assert.equal((init?.headers as any)?.Authorization, undefined, "the token isn't sent to storage");
+      downloads.push([url, new Headers(init?.headers).get("authorization")]);
       return new Response(new Uint8Array(good), { status: 200 });
     }
     if (url.endsWith("/artifacts/30/zip")) return new Response(new Uint8Array(zip([{ name: "../x", data: "a" }, { name: "inputs.json", data: INPUTS }])), { status: 200 });
@@ -388,6 +403,7 @@ test("reads: unfinished runs on main, dry runs left out, one bad artifact ignore
     process.chdir(cwd);
     rmSync(dir, { recursive: true, force: true });
   }
+  assert.deepEqual(downloads, [["manual", "Bearer tok"], ["https://storage.example/11", null]], "only GitHub gets the token");
   assert.deepEqual(runs.sort((a, b) => a.id - b.id), [
     { id: 1, created: "2026-11-13T11:00:00Z", status: "in_progress", inputs: [{ name: "photocraft", version: "0.23.2" }] },
     { id: 3, created: "2026-11-13T11:30:00Z", status: "pending", inputs: [] },
@@ -399,7 +415,7 @@ test("reads: unfinished runs on main, dry runs left out, one bad artifact ignore
   assert.ok(!calls.some((u) => u.includes("/runs/6/") || u.includes("/runs/7/")), "a run finished by now is left out, even one an earlier query had unfinished");
   for (const s of ["requested", "waiting", "pending", "queued", "in_progress"]) assert.ok(calls.some((u) => u.includes(`status=${s}`)), s);
   // Listing the runs failing ends the reads.
-  await assert.rejects(readRuns("o/r", "tok", (async () => new Response("", { status: 500 })) as any));
+  await assert.rejects(readRuns("o/r", "tok", async () => Response.json({ workflow_runs: [] }, { status: 500 })), /HTTP 500/);
 });
 
 

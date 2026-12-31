@@ -68,6 +68,14 @@ test("page: nothing loaded from anywhere, the policy, the title and the mark", (
   assert.ok(!page.includes('class="demo"') && !page.includes('class="tag sample"'), "no demo banner or sample tags in a real build");
 });
 
+test("page: versions in attributes and hold reasons in the notice are escaped", () => {
+  const page = html([row("photocraft", { version: '1" title="other' })], "o/r",
+    live({ photocraft: { state: "held", version: "2", reason: "<bad> & worse" } }));
+  assert.ok(page.includes('data-v="1&quot; title=&quot;other"'));
+  assert.ok(page.includes("&lt;bad&gt; &amp; worse"));
+  assert.ok(!page.includes("<bad>"));
+});
+
 test("page: the style and script, minified without changing a rule or a statement", () => {
   const css = minifyCss(STYLE);
   assert.ok(css.length < STYLE.length * 0.8, "smaller");

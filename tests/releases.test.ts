@@ -32,7 +32,7 @@ test("names: YYYY.MM.DD.N, N one more than the day's highest trailer", () => {
   const now = new Date("2026-11-22T10:00:00Z");
   assert.equal(allocate([], now), "2026.11.22.1");
   assert.equal(allocate(["2026.11.21.4", "2026.11.22.1", "2026.11.22.2"], now), "2026.11.22.3");
-  assert.equal(allocate(["2026.11.22.9", "2026.11.22.10"], now), "2026.11.22.11");
+  assert.equal(allocate(["2026.11.22.10", "2026.11.22.9"], now), "2026.11.22.11");
 });
 
 test("two publishes before reconcile runs: the second counts the first's trailer", () => {
@@ -73,8 +73,11 @@ test("reconcile rebuilds lost tags and releases in history order, and lists a ha
   const c3 = commit(dir, { "versions/photocraft.json": pin("photocraft", "1.1.0") }, `Update photocraft\n\n${TRAILER}: 2026.11.21.1`);
   const gh = new Fake();
   const commits = firstParent("HEAD", dir);
-  const obs = await reconcile(gh, "HEAD", commits, undefined, "/nonexistent");
-  // Default body reads pins with git in the cwd; use a body that records order instead.
+  const obs = await inDir(dir, () => reconcile(gh, "HEAD", commits, undefined, "/nonexistent"));
+  assert.deepEqual(gh.releaseList[1].body.split("\n").filter((line) => line.startsWith("- ")), [
+    "- figcraft 2.0.0 → [2.0.1](https://github.com/storytold/figcraft/releases/tag/v2.0.1)",
+    "- photocraft 1.0.0 → [1.1.0](https://github.com/storytold/photocraft/releases/tag/v1.1.0)",
+  ]);
   assert.ok(obs.some((o) => o.kind === "tag-ok"));
   assert.deepEqual(gh.releaseList.map((r) => r.tag), ["2026.11.20.1", "2026.11.21.1"]);
   assert.equal(gh.refMap["refs/tags/2026.11.20.1"], c1);
@@ -99,6 +102,13 @@ test("reconcile reports a conflicting tag and never moves it", async () => {
   assert.equal(gh.releaseList.length, 0);
 });
 
+test("reconcile re-enables inactive schedules only, leaving a manual stop alone", async () => {
+  const gh = new Fake();
+  gh.workflows = { "health.yml": "disabled_inactivity", "pages.yml": "disabled_manually" };
+  await reconcile(gh, "HEAD", [], undefined, join(import.meta.dirname, "..", ".github", "workflows"));
+  assert.deepEqual(gh.workflows, { "health.yml": "active", "pages.yml": "disabled_manually" });
+});
+
 test("Latest goes on the newest trailer commit, also after a downgrade", async () => {
   const dir = repo();
   commit(dir, { "versions/photocraft.json": pin("photocraft", "1.1.0") }, `Up\n\n${TRAILER}: 2026.11.20.1`);
@@ -111,6 +121,10 @@ test("Latest goes on the newest trailer commit, also after a downgrade", async (
   assert.deepEqual(gh.releaseList.map((r) => r.tag), ["2026.11.21.1", "2026.11.20.1"]);
   assert.equal(gh.latest, "2026.11.21.1");
   assert.equal(gh.marked, "2026.11.21.1", "marked, since GitHub would otherwise take the newest made");
+  gh.marked = null;
+  gh.markLatest = async () => {};
+  const obs = await reconcile(gh, "HEAD", firstParent("HEAD", dir));
+  assert.deepEqual(obs.filter((o) => o.kind.startsWith("latest-")).map((o) => o.kind), ["latest-mismatch"]);
 });
 
 // Publish: a bare remote as origin, a candidate dir as candidate.ts writes it.
@@ -144,7 +158,8 @@ test("publish: main fast-forwards, with the release trailer and its tag pushed t
   const head = execFileSync("git", ["-C", remote, "rev-parse", "main"], { encoding: "utf8" }).trim();
   assert.equal(execFileSync("git", ["-C", remote, "rev-parse", "2026.11.22.2"], { encoding: "utf8" }).trim(), head);
   assert.match(execFileSync("git", ["-C", remote, "log", "-1", "--format=%B", "main"], { encoding: "utf8" }), /Artcraft-Release: 2026\.11\.22\.2/);
-  assert.deepEqual(gh.statuses.map((s) => s[1]), ["tested"]);
+  assert.deepEqual(gh.statuses, [[head, "tested", "success"]]);
+  assert.ok(!r.observations.some((o) => o.kind === "downgrade"));
   assert.equal(git(remote, "for-each-ref", "refs/heads/bot/candidate/"), "");
 });
 
@@ -179,6 +194,15 @@ esac
   });
 }
 
+test("publish: a rejected release tag leaves main untouched and cleans up the candidate", async () => {
+  const { dir, cand, remote, base } = publishSetup();
+  const tree = await treeOf(dir, cand);
+  writeFileSync(join(remote, "hooks", "update"), '#!/bin/sh\ncase "$1" in refs/tags/*) echo "tag refused" >&2; exit 1 ;; esac\n', { mode: 0o755 });
+  await assert.rejects(inDir(dir, () => publish(cand, ["photocraft"], tree, new Fake(), {})), /tag refused/);
+  assert.equal(git(remote, "rev-parse", "main"), base);
+  assert.equal(git(remote, "for-each-ref", "refs/heads/bot/candidate/", "refs/tags/"), "");
+});
+
 test("publish: main moved meanwhile, so it re-dispatches with the next attempt; at the third it gives up", async () => {
   const { dir, cand, remote } = publishSetup();
   // Someone else moves main.
@@ -197,8 +221,10 @@ test("publish: main moved meanwhile, so it re-dispatches with the next attempt; 
   assert.deepEqual(gh2.dispatches, []);
 });
 
-test("publish refuses a tree that isn't the tested one", async () => {
+test("publish refuses another branch or a tree that isn't the tested one", async () => {
   const { dir, cand } = publishSetup();
+  const tree = await treeOf(dir, cand);
+  await assert.rejects(inDir(dir, () => publish(cand, ["photocraft"], tree, new Fake(), { GITHUB_REF: "refs/heads/topic" })), /only from main/);
   await assert.rejects(inDir(dir, () => publish(cand, ["photocraft"], "0".repeat(40), new Fake(), {}, "origin")), /not the tested tree/);
 });
 

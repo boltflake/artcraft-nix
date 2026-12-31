@@ -39,7 +39,7 @@ runCommand "doctor-scenarios" { } ''
     echo '{}' > $w/root/run/opengl-driver/share/vulkan/icd.d/lvp.json
     printf '127.0.0.1 localhost\n::1 localhost\n' > $w/root/etc/hosts
     # A desktop portal answers its Ping.
-    printf '#!${stdenv.shell}\ncase "$*" in *portal.Desktop*Ping*) exit 0 ;; esac\nexit 1\n' > $w/stubs/dbus-send
+    printf '#!${stdenv.shell}\ncase "$*" in *" --dest=org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.DBus.Peer.Ping") exit 0 ;; esac\nexit 1\n' > $w/stubs/dbus-send
     printf '#!${stdenv.shell}\nexit 0\n' > $w/stubs/flatpak
     chmod +x $w/stubs/*
     extra=()
@@ -76,6 +76,11 @@ runCommand "doctor-scenarios" { } ''
   run shadowed 1
   has "is another Nix package's"
   has "it hides artcraft-nix's"
+  # The same with ours third, behind two other copies.
+  cp ${fakeOther}/bin/photocraft $w/local/
+  path="$w/stubs:${fakeOther}/bin:$w/local:${fakeOurs}/bin"
+  run shadowed-twice 1
+  has "it hides artcraft-nix's"
   # The same without ours anywhere: only a note.
   reset
   path="$w/stubs:${fakeOther}/bin"
@@ -89,15 +94,17 @@ runCommand "doctor-scenarios" { } ''
   touch $w/home/Applications/PhotoCraft-0.23.1-x86_64.AppImage
   touch $w/home/.local/share/applications/ai.storyteller.craft-launcher.desktop
   run outside 1
-  has "Flatpak ai.storyteller.photocraft is installed"
+  has "PROBLEM: Flatpak ai.storyteller.photocraft is installed"
   hasnt "org.other.App"
   has "AppImage $w/home/Applications/PhotoCraft-0.23.1-x86_64.AppImage"
   has "the ArtCraft Launcher is installed"
+  has "3 problem(s) found."
   # Other programs' AppImages with "craft" in their names aren't the apps'.
   reset
   mkdir -p $w/home/Applications
   touch $w/home/Applications/Minecraft-Launcher-x86_64.AppImage $w/home/Applications/CraftOS-PC.AppImage
-  touch $w/home/Applications/Craft_Anything-1.0.0-x86_64.AppImage
+  mkdir -p $w/home/.local/bin
+  touch $w/home/.local/bin/Craft_Anything-1.0.0-x86_64.AppImage
   run appimages-named 1
   has "Craft_Anything-1.0.0-x86_64.AppImage"
   hasnt "Minecraft"
@@ -133,12 +140,20 @@ runCommand "doctor-scenarios" { } ''
   printf '#!${stdenv.shell}\necho "photocraft: /usr/bin/photocraft"\n' > $w/stubs/dpkg-query && chmod +x $w/stubs/dpkg-query
   run deb 1 NIXGL=1
   has "$w/root/usr/bin/photocraft is installed by the deb package photocraft"
+  rm $w/stubs/dpkg-query
+  printf '#!${stdenv.shell}\necho photocraft-1.0\n' > $w/stubs/rpm && chmod +x $w/stubs/rpm
+  run rpm 1 NIXGL=1
+  has "$w/root/usr/bin/photocraft is installed by the rpm package photocraft-1.0"
 
   # The font folder: none on NixOS is a note; the module's /etc folder with
   # the link is fine; without the link, or with a link elsewhere, a problem.
   reset
   run fonts-none 0
   has "note: no font folder from the module"
+  mkdir -p $w/root/etc/artcraft-nix
+  ln -s /nowhere $w/root/etc/artcraft-nix/fonts
+  run fonts-dangling-etc 1
+  has "/etc/artcraft-nix/fonts isn't a folder that can be read"
   reset
   mkdir -p $w/root/etc/artcraft-nix/fonts $w/root/usr/local/share/fonts
   ln -s /etc/artcraft-nix/fonts $w/root/usr/local/share/fonts/artcraft-nix
@@ -257,6 +272,10 @@ runCommand "doctor-scenarios" { } ''
   path="$w/stubs:${fakeServer}/bin"
   run companions-only 0
   has "only the headless companions are installed"
+  path="$w/stubs"
+  run no-apps 1
+  has "no ArtCraft app is on PATH"
+  hasnt "only the headless companions are installed"
 
   # The analytics block: complete (the module's marker says it was asked for).
   reset
@@ -280,6 +299,7 @@ runCommand "doctor-scenarios" { } ''
   reset
   mkdir -p $w/root/etc/artcraft-nix && touch $w/root/etc/artcraft-nix/analytics-block
   printf '0.0.0.0 www.googletagmanager.com www.clarity.ms\n' >> $w/root/etc/hosts
+  printf ':: localhost # www.googletagmanager.com www.clarity.ms\n' >> $w/root/etc/hosts
   run block-ipv4-only 1
   has "www.clarity.ms: listed at only 0.0.0.0"
   has "the block is partial (0 of 2 names at both addresses)"

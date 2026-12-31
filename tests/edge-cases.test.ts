@@ -2,11 +2,13 @@
 // huge version and release numbers, a dry-run Latest repair, and a re-run
 // health check reading old pins.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { requiredNames, select, sourceOf } from "../shared/sources.ts";
+import { fromRest, requiredNames, select, sourceOf, SOURCES } from "../shared/sources.ts";
 import { assess } from "../scripts/ci/health.ts";
-import { currentPin } from "../scripts/lib/util.ts";
+import { problems } from "../scripts/check-pins.ts";
+import { currentPin, get, Transient } from "../scripts/lib/util.ts";
 import { io } from "../scripts/update.ts";
 import { allocate } from "../scripts/lib/releases.ts";
 import { DryRun } from "../scripts/ci/gh.ts";
@@ -35,10 +37,63 @@ test("a wave of backports does not hide an upgrade created after the pin", async
   assert.equal(select(source, result.items).candidate?.tag, "v2.1.0");
 });
 
-test("a valid release keeps its exact decimal version when matching asset names", async (t) => {
-  t.mock.method(globalThis, "fetch", async () => Response.json([release("1.0.9007199254740993")]));
+test("large versions retain their exact asset names and sort in numeric order", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json([release("1.0.9007199254740992"), release("1.0.9007199254740993")]));
   const result = await io.releases(source, null);
   assert.equal(select(source, result.items).candidate?.tag, "v1.0.9007199254740993");
+});
+
+test("a draft, a partial upload and a short digest don't outrank an eligible release", () => {
+  const draft = { ...release("4.0.0"), draft: true };
+  const partial = release("3.0.0"), short = release("2.0.0");
+  partial.assets[0].state = "starter";
+  short.assets[0].digest = "sha256:abc";
+  const s = select(source, [draft, partial, short, release("1.0.0")].map(fromRest));
+  assert.equal(s.candidate?.tag, "v1.0.0");
+  assert.deepEqual(s.waiting.map((w) => w.release.tag), ["v3.0.0", "v2.0.0"]);
+});
+
+test("the pins check rejects a wrong repository URL, a stale hash or a missing signature", () => {
+  const pin = currentPin(source.repo)!;
+  const check = () => problems(pin, "photocraft.json");
+  assert.deepEqual(check(), []);
+  const arm = pin.packages.photocraft["aarch64-linux"];
+  arm.url = arm.url.replace("/storytold/", "/other/");
+  arm.hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+  assert.match(check().join("\n"), /aarch64-linux: URL/);
+  assert.match(check().join("\n"), /aarch64-linux: hash and digest/);
+  assert.match(problems({ ...pin, signature: undefined }, "photocraft.json").join("\n"), /bad signature/);
+});
+
+test("a pinned download is gone only after a 404 from both the API and the download host", async (t) => {
+  const url = "https://github.com/storytold/photocraft/releases/download/v1.0.0/file";
+  let api = 404, host = 200;
+  t.mock.method(globalThis, "fetch", async (u: URL, opts: RequestInit) =>
+    new Response(null, { status: u.hostname === "api.github.com" ? api : opts.method === "HEAD" ? host : 405 }));
+  const probe = () => io.asset(source, 42, url);
+  assert.equal(await probe(), "replaced");
+  host = 404;
+  assert.equal(await probe(), "gone");
+  host = 503;
+  await assert.rejects(probe(), Transient);
+  api = 503;
+  host = 404;
+  await assert.rejects(probe(), Transient);
+});
+
+test("the download limit applies across chunks without a Content-Length", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({
+    start(c) { c.enqueue(new Uint8Array(3)); c.enqueue(new Uint8Array(2)); c.close(); },
+  })));
+  await assert.rejects(get("https://github.com/file", { max: 4 }), /more than 4 bytes/);
+});
+
+test("pin --all visits every repository and exits unsuccessfully when the reads fail", () => {
+  const stub = "globalThis.fetch = async () => new Response(null, { status: 503 })";
+  const r = spawnSync(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(stub), "scripts/pin.ts", "--all"],
+    { encoding: "utf8", timeout: 10_000 });
+  assert.equal(r.status, 1);
+  for (const { repo } of SOURCES) assert.ok(r.stderr.includes(`pin: ${repo}:`), r.stderr);
 });
 
 test("release allocation advances beyond an existing decimal suffix", () => {
@@ -107,7 +162,7 @@ test("exactly three full pages and nothing after: the list is complete", async (
 });
 
 test("a pulled pin: the whole window is read, then any eligible release below it stands in", async () => {
-  const { farEnough, fromRest } = await import("../shared/sources.ts");
+  const { farEnough } = await import("../shared/sources.ts");
   const pulled = { ...release("2.0.0"), prerelease: true };
   const rc = { ...release("1.9.0-rc.1"), prerelease: true };
   // Before the window's end, nothing below the pin settles it: the release
