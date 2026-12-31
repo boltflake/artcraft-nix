@@ -199,9 +199,12 @@ export function tryRun(cmd: string, args: string[], opts: ExecFileSyncOptions = 
     return { status, stdout: String(e.stdout ?? "").trim(), stderr, ...(cut ? { cut } : {}) };
   }
 }
+/** Give Nix time to clean up after SIGTERM before forcing it to stop. */
+const KILL_GRACE_MS = 5_000;
 /** tryRun without holding up what runs beside it. `inherit` sends the output
  * to this process's own instead of returning it. */
-export function tryRunAsync(cmd: string, args: string[], { timeout, inherit = false }: { timeout?: number; inherit?: boolean } = {}): Promise<ReturnType<typeof tryRun>> {
+export function tryRunAsync(cmd: string, args: string[], { timeout, inherit = false, graceMs = KILL_GRACE_MS }:
+  { timeout?: number; inherit?: boolean; graceMs?: number } = {}): Promise<ReturnType<typeof tryRun>> {
   return new Promise((resolve) => {
     const out: Buffer[] = [], err: Buffer[] = [];
     // Set when the command didn't run to its own end, however it then exited.
@@ -221,10 +224,16 @@ export function tryRunAsync(cmd: string, args: string[], { timeout, inherit = fa
       why = e.message;
       return end(null);
     }
-    // Its pipes too: a process it left behind may still hold them.
+    let killTimer: NodeJS.Timeout | undefined;
+    child.once("exit", () => clearTimeout(killTimer));
     const stop = (reason: string) => {
+      if (killTimer) return;
       why ??= reason;
-      child.kill();
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM");
+        killTimer = setTimeout(() => child.kill("SIGKILL"), graceMs).unref();
+      }
+      // Even after exit, a process it left behind may still hold the pipes.
       child.stdout?.destroy();
       child.stderr?.destroy();
     };
@@ -240,6 +249,7 @@ export function tryRunAsync(cmd: string, args: string[], { timeout, inherit = fa
     child.on("error", (e) => { why ??= e.message; });
     child.on("close", (code, signal) => {
       clearTimeout(timer);
+      clearTimeout(killTimer);
       why ??= signal;
       end(code);
     });

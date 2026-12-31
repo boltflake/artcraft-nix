@@ -3,7 +3,7 @@
 // downgrades, incomplete releases, unavailable packages, and the nixpkgs
 // bump's due rule and budget.
 import { test, type TestContext } from "node:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -13,7 +13,8 @@ import {
 } from "../scripts/update.ts";
 import { BUMP_BUDGET_MS } from "../scripts/lib/nixcache.ts";
 import { fingerprint, requiredNames, sourceOf, type Release } from "../shared/sources.ts";
-import { Integrity, Transient, type Pin } from "../scripts/lib/util.ts";
+import { movedTree } from "../scripts/lib/snapshot.ts";
+import { Failed, git, Integrity, Transient, type Pin } from "../scripts/lib/util.ts";
 
 function temp(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "update-"));
@@ -422,6 +423,46 @@ test("a failed cache lookup restores the original lock, even after nix flake upd
   assert.equal(readFileSync(path, "utf8"), lock("before"));
 });
 
+test("movedTree stops at each failed git step and cleans up the temporary index", async (t) => {
+  const dir = temp(t), indexDir = temp(t);
+  const cwd = process.cwd(), env = process.env;
+  process.chdir(dir);
+  try {
+    git("init", "-q");
+    mkdirSync("versions");
+    writeFileSync("versions/pdfcraft.json", "{}");
+    git("add", "versions");
+    const tree = git("write-tree");
+    process.env = { ...env, PATH: `${dir}:${env.PATH}`, RUNNER_TEMP: indexDir };
+    for (const step of ["ls-tree", "read-tree", "rm", "update-index", "write-tree", "diff"]) await t.test(step, () => {
+      writeFileSync("git", `#!/bin/sh
+if [ "$1" = "${step}" ]; then echo "index unavailable" >&2; exit 1; fi
+PATH="\${PATH#*:}" exec git "$@"
+`, { mode: 0o755 });
+      assert.throws(() => movedTree(tree), (e) => e instanceof Failed && e.message.includes(step) && e.message.includes("index unavailable"), step);
+      assert.deepEqual(readdirSync(indexDir), [], step);
+    });
+  } finally {
+    process.env = env;
+    process.chdir(cwd);
+  }
+});
+
+test("stable reads the release name from the redirect path alone", async (t) => {
+  let location = "";
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 302, headers: { location } }));
+  const released = () => stableIo.released("nixos-26.11");
+  for (location of ["https://releases.nixos.org/nixos/26.11/nixos-26.11beta123.abcdef/", "../nixos-26.11beta123.abcdef/?q=a/b",
+    "/nixos-26.11beta-410.67c24f6f8a7", "/nixos-26.11alpha122.3b50998b4fa", "/nixos-26.11pre131170.8be8c91d0a5"]) {
+    assert.equal(await released(), false, location);
+  }
+  location = "/nixos/26.11/nixos-26.11.1234.abcdef?beta#beta";
+  assert.equal(await released(), true);
+  for (location of ["https://releases.nixos.org/", "/nixos/26.11/", "?q=release", "https://[", "/nixos-26.05.123.abcdef", "/nixos-26.11rc1.abcdef"]) {
+    await assert.rejects(released(), (e: any) => e instanceof Transient && e.message.includes(location), location);
+  }
+});
+
 test("stable follows the newest non-beta channel only after the cache answers", async (t) => {
   const dir = temp(t), path = join(dir, "versions", "nixpkgs-stable.json");
   mkdirSync(join(dir, "versions"));
@@ -431,7 +472,7 @@ test("stable follows the newest non-beta channel only after the cache answers", 
   t.mock.method(globalThis, "fetch", async (url: string) => {
     const channel = new URL(url).pathname.slice(1);
     if (channel.endsWith("/git-revision")) return new Response(channel === next.channel + "/git-revision" ? next.rev : old.rev);
-    return Response.redirect(`https://releases.nixos.org/${channel}${channel === next.channel ? "" : "beta"}`);
+    return Response.redirect(`https://releases.nixos.org/${channel}${channel === next.channel ? "." : "beta"}123.abcdef`);
   });
   for (const unknown of [["timeout"], []]) {
     const report = new Report(NOW);

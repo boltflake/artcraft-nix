@@ -543,7 +543,11 @@ export const stableIo = {
     if (res.status === 404) return false;
     const to = res.headers.get("location");
     if (res.status < 300 || res.status >= 400 || !to) throw new Transient(`${channel}: HTTP ${res.status} without a redirect`);
-    return !/beta/i.test(to.split("/").pop() ?? "");
+    const name = URL.parse(to, `${CHANNELS}/${channel}`)?.pathname.split("/").filter(Boolean).at(-1);
+    // Before a release: 26.11beta123, and in the past 20.03beta-410, 20.09alpha122 and 18.03pre131170.
+    const release = /^(nixos-\d{2}\.\d{2})(\.|(?:alpha|beta|pre)-?)\d+\.[0-9a-f]+$/i.exec(name ?? "");
+    if (!release || release[1] !== channel) throw new Transient(`${channel}: no release name for it in the redirect to ${to.slice(0, 200)}`);
+    return release[2] === ".";
   },
   async rev(channel: string, timeoutMs = 30_000): Promise<string> {
     let text: string;

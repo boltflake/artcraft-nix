@@ -3,12 +3,15 @@
 // health check reading old pins.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync, watch } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fromRest, requiredNames, select, sourceOf, SOURCES } from "../shared/sources.ts";
 import { assess } from "../scripts/ci/health.ts";
 import { problems } from "../scripts/check-pins.ts";
-import { currentPin, get, Transient } from "../scripts/lib/util.ts";
+import { currentPin, get, Transient, tryRunAsync } from "../scripts/lib/util.ts";
 import { io } from "../scripts/update.ts";
 import { allocate } from "../scripts/lib/releases.ts";
 import { DryRun } from "../scripts/ci/gh.ts";
@@ -86,6 +89,28 @@ test("the download limit applies across chunks without a Content-Length", async 
     start(c) { c.enqueue(new Uint8Array(3)); c.enqueue(new Uint8Array(2)); c.close(); },
   })));
   await assert.rejects(get("https://github.com/file", { max: 4 }), /more than 4 bytes/);
+});
+
+for (const [name, onTerm, status] of [
+  ["kills a child that ignores SIGTERM", "", 1],
+  ["lets a child end itself on SIGTERM", "process.exit(7)", 7],
+] as const) test(`tryRunAsync ${name}, and keeps the timeout reason`, async (t) => {
+  // Start the timeout only once the signal handler is installed, even on a busy runner.
+  const dir = mkdtempSync(join(tmpdir(), "stuck-"));
+  const ready = watch(dir);
+  t.after(() => { ready.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const started = once(ready, "change", { signal: AbortSignal.timeout(10_000) });
+  const result = tryRunAsync(process.execPath, ["-e", `
+    process.on("SIGTERM", () => { ${onTerm} });
+    require("node:fs").writeFileSync(process.argv[1], "");
+    setTimeout(() => process.exit(42), 3000);
+  `, join(dir, "ready")], { timeout: 100, graceMs: 50 });
+  await started;
+  t.mock.timers.tick(100);
+  // Only the child that ignores it reaches the end of its grace.
+  if (!onTerm) t.mock.timers.tick(50);
+  assert.deepEqual(await result, { status, stdout: "", stderr: "(timed out after 100 ms)", cut: true });
 });
 
 test("pin --all visits every repository and exits unsuccessfully when the reads fail", () => {
