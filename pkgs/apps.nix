@@ -3,9 +3,10 @@
 # and the checks hold the packages to them:
 #
 #   bins:     the programs in bin/, each probed with --version (<app>-version)
-#   files:    every file the package provides, as patterns (`*` within one
-#             path component, a last `**` for a whole folder); <app>-files proves the package has exactly
-#             these, and `aggregate` that no two apps in `default` overlap
+#   files:    required patterns (`*` within one path component, a last `**`
+#             for a whole folder)
+#   optionalFiles: patterns that may be absent. <app>-files allows only
+#             these two lists, and `aggregate` checks both for collisions.
 #   dlopen:   the libraries the binaries dlopen, from nixpkgs, beyond the
 #             common set (`dlopen.common`); they go in the RPATH
 #   smoke:    what <app>-smoke counts as ready: an X window with this WM
@@ -66,6 +67,12 @@ let
       ];
       desktopId = "ai.storyteller.${n}";
       files = standard n bins ++ (if withMime then mime n else [ ]) ++ extraFiles;
+      optionalFiles = builtins.filter (p: !builtins.elem p files) (
+        completions n
+        ++ [ "share/thumbnailers/ai.storyteller.${n}.thumbnailer" ]
+        # An app's first fonts change its licence (`fonts`): held for review.
+        ++ (if fonts then [ "share/${n}/fonts/**" ] else [ ])
+      );
     };
 in
 {

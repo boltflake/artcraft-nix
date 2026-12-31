@@ -1,13 +1,13 @@
-"""The file-list checks: <pkg>-files (a package has exactly the files its
-entry declares) and `aggregate` (no two packages in `default` declare the
-same path, by buildEnv's merge rules). A pattern's `*` matches within one
-path component, and a last component `**` matches one or more components.
+"""<pkg>-files requires every pattern in files and allows extras only from
+optionalFiles. `aggregate` checks both lists for collisions in `default`.
+A pattern's `*` matches within one path component, and a last component
+`**` matches one or more components.
 Standard library only.
 
-  files.py files OUT PATTERNS.json
+  files.py files OUT PATTERNS.json     ({files: [...], optionalFiles: [...]})
   files.py aggregate DECLARED.json      ({package: [pattern, ...]})
 """
-import fnmatch, json, os, sys
+import fnmatch, json, os, stat, sys
 
 
 def matches(path, pattern):
@@ -18,18 +18,40 @@ def matches(path, pattern):
     return len(p) == len(q) and all(fnmatch.fnmatchcase(a, b) for a, b in zip(p, q))
 
 
-def files(out, patterns):
+def optional_problem(path):
+    mode = os.lstat(path).st_mode
+    if not stat.S_ISREG(mode):
+        return "isn't a regular file"
+    if mode & 0o111:
+        return "is executable"
+    with open(path, "rb") as data:
+        if data.read(4) == b"\x7fELF":
+            return "is ELF"
+    return None
+
+
+def files(out, required, optional):
     found = []
     for root, dirs, names in os.walk(out):
         for n in names + [d for d in dirs if os.path.islink(os.path.join(root, d))]:
             found.append(os.path.relpath(os.path.join(root, n), out))
     empty = [os.path.relpath(root, out) for root, dirs, names in os.walk(out) if not dirs and not names and root != out]
     problems = [f"{d}/: an empty folder, which nothing declares" for d in sorted(empty)]
-    problems += [f"{f}: not declared" for f in sorted(found) if not any(matches(f, p) for p in patterns)]
-    problems += [f"{p}: declared, but the package has no such file" for p in patterns if not any(matches(f, p) for f in found)]
+    for f in sorted(found):
+        if any(matches(f, p) for p in required):
+            continue
+        if not any(matches(f, p) for p in optional):
+            problems.append(f"{f}: not declared")
+            continue
+        problem = optional_problem(os.path.join(out, f))
+        if problem:
+            problems.append(f"{f}: optional file {problem}")
+        else:
+            print(f"{f}: optional file")
+    problems += [f"{p}: declared, but the package has no such file" for p in required if not any(matches(f, p) for f in found)]
     for p in problems:
         print(p)
-    print(f"{len(found)} files, {len(patterns)} patterns")
+    print(f"{len(found)} files, {len(required)} required patterns, {len(optional)} optional")
     return not problems
 
 
@@ -76,7 +98,8 @@ def aggregate(declared):
 
 if __name__ == "__main__":
     if sys.argv[1] == "files":
-        ok = files(sys.argv[2], json.load(open(sys.argv[3])))
+        entry = json.load(open(sys.argv[3]))
+        ok = files(sys.argv[2], entry["files"], entry["optionalFiles"])
     elif sys.argv[1] == "aggregate":
         ok = aggregate(json.load(open(sys.argv[2])))
     else:

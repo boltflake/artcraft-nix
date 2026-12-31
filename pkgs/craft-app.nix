@@ -108,7 +108,12 @@ else
       passthru = {
         inherit pin entry;
         repo = name;
-        inherit (entry) files bins dropped;
+        inherit (entry)
+          files
+          optionalFiles
+          bins
+          dropped
+          ;
         dlopen = runtimeLibs;
       };
 

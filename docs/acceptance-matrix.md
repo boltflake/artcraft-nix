@@ -3,8 +3,9 @@
 What each package is built from, on each system, as found in the real
 archives before the package landed.
 `pkgs/apps.nix` and the packages are checked against it: `<app>-files`
-(the declared files), `<app>-libs` (every `dlopen` library resolves),
-`<app>-smoke` (the readiness signal) and `as-shipped`.
+(all required files and only the allowed extras), `<app>-libs` (every
+`dlopen` library resolves), `<app>-smoke` (the readiness signal) and
+`as-shipped`.
 
 Status: ✅ built, version-checked and smoke-tested here (x86_64, in the Nix
 sandbox) · 🔲 inspected but not run here (aarch64: this machine can't run it;
@@ -19,6 +20,7 @@ equal to GitHub's digest.
 
 ## Common to every Craft App
 
+- **Optional files:** the CLI's completions and man pages, the app's thumbnailer and, for an app declared with `fonts`, files under `share/<app>/fonts/`, unless already required. Optional files must be regular files without execute bits or an ELF header. Each thumbnailer must have one `Exec` and one `TryExec`, both naming programs in the app's `bin/` without a path.
 - **Archive:** `<app>-<v>-linux-<arch>/` with `bin/` (the app and its `-cli`) and `share/` (desktop file, hicolor icons, AppStream metainfo, MIME package, `doc/<app>/` with the licences). The same layout on both systems.
 - **Licences:** `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE` (MIT OR Apache-2.0); bundled fonts' `OFL-*.txt` where the app embeds fonts.
 - **Linked:** glibc, libgcc_s, and libasound for the apps with audio. Everything else is `dlopen`ed.
@@ -194,7 +196,7 @@ equal to GitHub's digest.
 - **pdfcraft:** finds its OCR models at `<binary>/../share/pdfcraft/models`, so the programs stay in `bin/` (wrapProgram's `bin/.<name>-wrapped`).
 - **filmcraft:** the archive's top-level `install.sh` is left out. Hardware decoding through VA-API (`libva.so.2`, `libva-drm.so.2`) and NVIDIA's NVDEC/NVENC (from `/run/opengl-driver/lib`) when present.
 - **figcraft:** also `dlopen`s `libfontconfig.so.1`. From 0.19.0 the archive also has the CLI's completions and manual pages (installed, as PhotoCraft's).
-- **vectorcraft:** from 0.25.1 the archive also has a thumbnailer, `share/thumbnailers/ai.storyteller.vectorcraft.thumbnailer` (installed, as DesignCraft's; its `TryExec` is checked against `bin/`). From 0.27.0 its fonts are files of their own in `share/vectorcraft/fonts` (52 MB) instead of embedded; the programs find them at `<binary>/../share/vectorcraft`, so they stay in `bin/`, as PDFCraft's.
+- **vectorcraft:** from 0.25.1 the archive also has a thumbnailer, `share/thumbnailers/ai.storyteller.vectorcraft.thumbnailer` (installed, as DesignCraft's). From 0.27.0 its fonts are files of their own in `share/vectorcraft/fonts` (52 MB) instead of embedded; the programs find them at `<binary>/../share/vectorcraft`, so they stay in `bin/`, as PDFCraft's.
 - **designcraft:** from 0.23.0 the archive also has the CLI's completions and manual pages (installed, as PhotoCraft's).
 - **wordcraft:** from 0.22.0 the archive also has the CLI's completions and manual pages (installed, as PhotoCraft's).
 - **texturecraft:** from 0.7.0 the archive also has the CLI's completions and manual pages (installed, as PhotoCraft's), and its WM class is `ai.storyteller.texturecraft` (earlier releases used `texturecraft` without the prefix).

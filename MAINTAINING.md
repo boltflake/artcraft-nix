@@ -210,9 +210,11 @@ A new version needs no code: the updater writes the pin. A new Craft App
    the README's table for that category (a test holds the two to the same
    list, alphabetical).
 
-The checks fail until the entry matches the package: `<app>-files` (exactly
-the declared files), `<app>-libs` (every `dlopen` library resolves),
-`as-shipped` (only the changes the builder's comment lists), and the smoke.
+The checks fail until the entry matches the package: `<app>-files` (every
+file in `files`, and no others but those `optionalFiles` allows: the CLI's
+completions and man pages, the thumbnailer, and more fonts for an app that
+has some), `<app>-libs` (every `dlopen` library resolves), `as-shipped`
+(only the changes the builder's comment lists), and the smoke.
 
 ### Rules for packaging
 

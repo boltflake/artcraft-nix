@@ -5,14 +5,15 @@
 #   n-version   every binary's --version gives the pinned version
 #   n-libs      no binary has an unresolved NEEDED library, and every
 #               library the app dlopens resolves from its RPATH
-#   n-files     the package has exactly the files its entry declares
+#   n-files     all required files, plus only the allowed optional files
 #   n-licences  the package installs its licence files
 #   n-smoke     the app gets ready under Xvfb with Mesa's software renderer
 #               (desktop packages; n-smoke-run holds its log and screenshot)
 #   n-appimage  every program in bin/ is a wrapper that unsets APPIMAGE
 #   n-as-shipped  the archive's tree is in the package as shipped, and the
 #               package's opening comment states every change
-#   n-desktop   the desktop file validates and resolves within the package
+#   n-desktop   validate the desktop file and check the programs named
+#               by it and any thumbnailers
 #
 # Unavailable packages have none: their checks are left out of the gate.
 {
@@ -113,8 +114,14 @@ let
 
   files =
     n: p:
+    let
+      patterns = {
+        inherit (p.passthru) files;
+        optionalFiles = p.passthru.optionalFiles or [ ];
+      };
+    in
     runCommand "${n}-files" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-      python3 ${./files.py} files ${p} ${builtins.toFile "${n}-files.json" (builtins.toJSON p.passthru.files)}
+      python3 ${./files.py} files ${p} ${builtins.toFile "${n}-files.json" (builtins.toJSON patterns)}
       touch $out
     '';
 
@@ -213,8 +220,17 @@ let
           xmllint --noout "$x" || { echo "$x doesn't parse"; exit 1; }
         done
         for t in ${p}/share/thumbnailers/*.thumbnailer; do
-          te=$(sed -n 's/^TryExec=//p' "$t")
-          [ -x "${p}/bin/$te" ] || { echo "$t: TryExec=$te isn't in the package's bin/"; exit 1; }
+          for field in Exec TryExec; do
+            mapfile -t values < <(sed -n "s/^[[:space:]]*$field[[:space:]]*=[[:space:]]*//p" "$t")
+            [ "''${#values[@]}" -eq 1 ] || { echo "$t: expected exactly one $field"; exit 1; }
+            program=''${values[0]}
+            if [ "$field" = Exec ]; then program=''${program%%[[:blank:]]*}; fi
+            case "$program" in
+              ${lib.concatStringsSep "|" (bins p)}) ;;
+              *) echo "$t: $field=$program isn't one of the package's programs"; exit 1 ;;
+            esac
+            [ -x "${p}/bin/$program" ] || { echo "$t: bin/$program isn't executable"; exit 1; }
+          done
         done
         echo "${n}: Exec=$exec, Icon=$icon (''${#icons[@]} sizes)"
         touch $out

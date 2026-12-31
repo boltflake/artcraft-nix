@@ -38,17 +38,68 @@ let
   # publish (the candidate, the final tree and branch CI).
   default-build = packages.default;
 
-  # No two packages in `default` declare the same path, anywhere in the
-  # tree, by buildEnv's merge rules. It compares the declared file lists,
-  # which each package's n-files check proves true, so it downloads nothing.
-  aggregate = runCommand "aggregate" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-    python3 ${./files.py} aggregate ${
-      builtins.toFile "declared.json" (
-        builtins.toJSON (lib.genAttrs desktopAvailable (n: packages.${n}.passthru.files))
-      )
-    }
-    touch $out
-  '';
+  # Compare both lists by buildEnv's merge rules, without downloading the
+  # packages. Each package's n-files check holds it to those lists.
+  aggregate =
+    let
+      declared =
+        entries:
+        builtins.toFile "declared.json" (
+          builtins.toJSON (lib.mapAttrs (_: e: e.files ++ (e.optionalFiles or [ ])) entries)
+        );
+      desktop = lib.genAttrs desktopAvailable (n: packages.${n}.passthru);
+      app = {
+        files = [ "bin/app" ];
+        optionalFiles = [ "share/app/fonts/**" ];
+      };
+      collision = declared {
+        inherit app;
+        other.files = [ "share/app/fonts/a.ttf" ];
+      };
+    in
+    runCommand "aggregate" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      python3 ${./files.py} aggregate ${declared desktop}
+
+      # Exercise both checks on a small package. Require the expected
+      # message as well as the exit status, so unrelated errors don't pass.
+      check() {
+        local want=$1 line=$2 got=0
+        shift 2
+        python3 ${./files.py} "$@" > log || got=$?
+        cat log
+        [ "$got" -eq "$want" ] || { echo "exit $got, expected $want"; exit 1; }
+        if [ -n "$line" ]; then
+          grep -Fxq "$line" log || { echo "missing: $line"; exit 1; }
+        fi
+      }
+      files() { check "$1" "$2" files pkg ${builtins.toFile "app.json" (builtins.toJSON app)}; }
+      mkdir -p pkg/bin
+      touch pkg/bin/app
+      chmod +x pkg/bin/app
+      files 0 ""
+      font=share/app/fonts/a.ttf
+      mkdir -p pkg/share/app/fonts
+      touch pkg/$font
+      files 0 "$font: optional file"
+      touch pkg/share/app/unknown
+      files 1 "share/app/unknown: not declared"
+      rm pkg/share/app/unknown
+      cp pkg/bin/app pkg/bin/extra
+      files 1 "bin/extra: not declared"
+      rm pkg/bin/extra
+      mv pkg/bin bin
+      files 1 "bin/app: declared, but the package has no such file"
+      mv bin pkg/bin
+      chmod +x pkg/$font
+      files 1 "$font: optional file is executable"
+      chmod -x pkg/$font
+      printf '\177ELF' > pkg/$font
+      files 1 "$font: optional file is ELF"
+      ln -sf ../../../bin/app pkg/$font
+      files 1 "$font: optional file isn't a regular file"
+      check 1 "app share/app/fonts/** and other $font can collide" aggregate ${collision}
+      touch $out
+    '';
 
   module-eval = pkgs.callPackage ./module-eval.nix {
     inherit self;
@@ -1030,7 +1081,7 @@ let
       ''
         cp -r ${sources}/. . && chmod -R u+w .
         export HOME=$(mktemp -d)
-        node --test tests/*.test.ts
+        node --test --test-timeout=120000 tests/*.test.ts
         zizmor() {
           command zizmor --offline --strict-collection --no-progress \
             --config .github/zizmor.yml "$@"
