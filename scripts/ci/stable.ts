@@ -28,10 +28,11 @@
 // With --parent (branch CI), `branch` lists the failures this commit
 // introduces: those the parent's tree passes (or, when the parent's result is
 // incomplete, every failure); branch CI fails on any.
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { movedTree } from "../lib/snapshot.ts";
+import { readResult } from "../lib/result.ts";
 import { partArg, STABLE_HALVES, stableHalf, type StableHalf } from "../lib/parts.ts";
 import { SYSTEMS, tryRun, tryRunAsync, writeJson } from "../lib/util.ts";
 import { CHECKS_APPLY, checksApply, drvInstallables, type Check } from "./test.ts";
@@ -182,11 +183,14 @@ export function regressions(ours: StableResult, parent: StableResult | null): st
 /** publish's MOVE_JSON from the stable results of the set it publishes, all
  * of the given tree: whether the snapshot moves, and the stable group's own
  * outcome. */
-export function moveOf(dir: string, set: string, tree: string | null = null): { move: boolean; reason: string; stable: "pass" | "fail" | "incomplete"; stableFailed: string[]; decided: boolean } {
-  const results: StableResult[] = readdirSync(dir).filter((f) => f.startsWith(`stable-${set}-`) && f.endsWith(".json")).map((f) => {
-    try { return JSON.parse(readFileSync(join(dir, f), "utf8")); } catch { return null; }
-  }).filter((r) => r && (!tree || r.tree === tree));
-  const of = (group: Group) => SYSTEMS.map((s) => results.find((r) => r.system === s && r.group === group));
+export function moveOf(dir: string, set: string, tree: string | null = null, log = console.error): { move: boolean; reason: string; stable: "pass" | "fail" | "incomplete"; stableFailed: string[]; decided: boolean } {
+  const files = new Set(readdirSync(dir));
+  const of = (group: Group) => SYSTEMS.map((system) => {
+    const file = `stable-${set}-${system}-${group}.json`;
+    if (!files.has(file)) return null;
+    const r = readResult<StableResult>(dir, file, { set, system, group, half: undefined }, log);
+    return tree && r?.tree !== tree ? null : r;
+  });
   const snap = of("stable");
   const stableFailed = snap.flatMap((r) => (r?.complete ? r.failed.map((f) => `${f} (${r.system})`) : []));
   const stable = snap.some((r) => !r || !r.complete) ? "incomplete" : stableFailed.length ? "fail" : "pass";

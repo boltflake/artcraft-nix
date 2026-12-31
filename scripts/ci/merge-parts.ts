@@ -5,9 +5,10 @@
 // drvs the union. A set run whole (narrowing) is left as it is.
 //
 //   node merge-parts.ts RESULTS_DIR
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TEST_PARTS } from "../lib/parts.ts";
+import { readResult } from "../lib/result.ts";
 import type { Result } from "./test.ts";
 
 const PART = new RegExp(`^result-(.+)-(x86_64-linux|aarch64-linux)-(${TEST_PARTS.join("|")})\\.json$`);
@@ -19,13 +20,7 @@ export function merge(dir: string, log = console.error): string[] {
     if (!m) continue;
     const key = `${m[1]}\0${m[2]}`;
     if (!groups.has(key)) groups.set(key, new Map());
-    let r: Result | null = null;
-    try {
-      r = JSON.parse(readFileSync(join(dir, f), "utf8"));
-    } catch {
-      log(`merge-parts: ${f} doesn't parse; that part counts as missing`);
-    }
-    groups.get(key)!.set(m[3], r);
+    groups.get(key)!.set(m[3], readResult<Result>(dir, f, { set: m[1], system: m[2], part: m[3] }, log));
   }
   const written: string[] = [];
   for (const [key, parts] of groups) {

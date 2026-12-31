@@ -314,6 +314,7 @@ test("status: a bad watcher reply stays out of the public summary and leaves an 
     const result = cli("next", "--site", "site/status.json");
     assert.deepEqual([result.live, result.deploy, result.fail], [false, false, true]);
     assert.doesNotMatch(JSON.stringify(result), /private watcher detail/);
+    assert.equal(result.error, "the watcher's reply is missing or isn't JSON");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

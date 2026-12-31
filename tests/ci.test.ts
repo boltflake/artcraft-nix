@@ -18,7 +18,7 @@ import { ALLOWED_ACTIONS } from "../scripts/ci/automerge.ts";
 import { hasMoved, MAX_ATTEMPTS, restart } from "../scripts/ci/moved.ts";
 import { assess } from "../scripts/ci/health.ts";
 import { GitHub } from "../scripts/ci/gh.ts";
-import { equivalence, inHalf, regressions, runGroups, type StableNix } from "../scripts/ci/stable.ts";
+import { equivalence, inHalf, moveOf, regressions, runGroups, type StableNix } from "../scripts/ci/stable.ts";
 import { timing, tryRunAsync } from "../scripts/lib/util.ts";
 import { SOURCES, SYSTEMS } from "../shared/sources.ts";
 import { Fake } from "./fake-gh.ts";
@@ -175,6 +175,25 @@ test("merge-parts: complete only with every part there and complete; failures th
   assert.equal(load(dir).get("candidate")!.get("x86_64-linux")!.complete, false, "mixed trees");
 });
 
+for (const [field, value] of Object.entries({ set: "main", system: "x86_64-linux", part: "apps2" })) {
+  test(`merge-parts: a mislabeled ${field} counts as a missing part`, () => {
+    const dir = results({});
+    const bad = "result-final-aarch64-linux-apps1.json";
+    for (const system of SYSTEMS) for (const part of TEST_PARTS) {
+      const file = `result-final-${system}-${part}.json`;
+      const r = { set: "final", system, part, tree: "T", complete: true, checked: [part], failed: [], incomplete: [], drvs: {} };
+      writeFileSync(join(dir, file), JSON.stringify(file === bad ? { ...r, [field]: value } : r));
+    }
+    const logs: string[] = [];
+    merge(dir, (line) => logs.push(line));
+    const sets = load(dir);
+    assert.equal(outcome(sets, "final"), "incomplete");
+    assert.equal(sets.get("final")!.get("x86_64-linux")!.complete, true);
+    assert.ok(!sets.get("final")!.get("aarch64-linux")!.checked.includes("apps1"));
+    assert.ok(logs.some((line) => line.includes(bad) && line.includes(field) && line.includes(value)));
+  });
+}
+
 test("narrowing: a passing candidate needs none; with one input only main is tested, and its result is the candidate's", () => {
   assert.equal(plan(inputs, load(results(both("candidate", {})))), null);
   assert.deepEqual(plan(inputs, load(results(both("candidate", { failed: ["x"] })))), ["main", "photocraft", "figcraft"]);
@@ -324,6 +343,66 @@ function candidateRepo() {
   g("commit", "-q", "-m", "base");
   return { dir, g };
 }
+
+function ciCommand(dir: string, script: string, ...args: string[]) {
+  return execFileSync(process.execPath, [join(import.meta.dirname, "../scripts/ci", script), ...args], { cwd: dir, encoding: "utf8" }).trim();
+}
+
+test("verdict: passing the whole candidate does not approve a requested subset", () => {
+  const { dir, g } = candidateRepo();
+  for (const repo of ["gridcraft", "photocraft"]) {
+    const path = join(dir, "versions", `${repo}.json`);
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), version: "9.9.9" }));
+  }
+  ciCommand(dir, "candidate.ts", "make", "out");
+  const names = ciCommand(dir, "candidate.ts", "names", "out");
+  assert.equal(names, "gridcraft,photocraft");
+  g("add", "versions");
+  const tree = g("write-tree");
+  const r = results(both("candidate", { tree }));
+  const check = (n: string) => JSON.parse(ciCommand(dir, "narrow.ts", "verdict", "out", r, "candidate", n));
+  assert.deepEqual(check(names), { ok: true, tree, observations: [] });
+  const subset = check("gridcraft");
+  assert.deepEqual([subset.ok, subset.tree], [false, null]);
+  assert.equal(subset.observations[0].kind, "update-failed");
+  assert.match(subset.observations[0].detail, /candidate.*(names|inputs|tree)/);
+});
+
+test("verdict: candidate and narrowed final include stable markers and the file-less catch-up", () => {
+  const { dir, g } = candidateRepo();
+  const snapshot = join(dir, "versions/stable");
+  mkdirSync(snapshot);
+  const photo = JSON.parse(readFileSync(join(dir, "versions/photocraft.json"), "utf8"));
+  writeFileSync(join(snapshot, "photocraft.json"), JSON.stringify({ ...photo, unavailable: { since: "x", issue: null, packages: ["photocraft"] } }));
+  g("add", "versions");
+  g("commit", "-qm", "snapshot behind");
+  const main = g("rev-parse", "HEAD^{tree}");
+  for (const input of ["stable-snapshot", "stable-photocraft"]) {
+    if (input === "stable-photocraft") {
+      writeFileSync(join(snapshot, "photocraft.json"), JSON.stringify(photo));
+      writeFileSync(join(dir, "versions/gridcraft.json"), JSON.stringify({ ...JSON.parse(g("show", "HEAD:versions/gridcraft.json")), version: "9.9.9" }));
+    }
+    ciCommand(dir, "candidate.ts", "make", "out");
+    const names = ciCommand(dir, "candidate.ts", "names", "out");
+    g("add", "versions");
+    const candidate = g("write-tree");
+    const check = (set: string, tree: string, selected: string) =>
+      JSON.parse(ciCommand(dir, "narrow.ts", "verdict", "out", results(both(set, { tree })), set, selected));
+    assert.deepEqual(check("candidate", candidate, names), { ok: true, tree: candidate, observations: [] });
+    // Both kinds take main's verdict without a job of their own. GridCraft fails alone.
+    const alone = input === "stable-snapshot" ? {} : both("gridcraft", {
+      tree: ciCommand(dir, "candidate.ts", "tree", "out", "gridcraft"), failed: ["gridcraft-smoke"],
+    });
+    const legs = results({ ...both("main", { tree: main }), ...alone });
+    const final = JSON.parse(ciCommand(dir, "narrow.ts", "decide", "out", legs)).final.join(",");
+    assert.equal(final, input);
+    g("reset", "-q", "HEAD", "--", "versions/gridcraft.json");
+    const tree = g("write-tree");
+    assert.equal(tree === main, input === "stable-snapshot");
+    assert.deepEqual(check("final", tree, final), { ok: true, tree, observations: [] });
+    if (tree !== candidate) assert.equal(check("final", candidate, final).ok, false);
+  }
+});
 
 test("candidate: the working tree and the expected tree agree on exactly the chosen inputs", async () => {
   const { make, apply: copy } = await import("../scripts/ci/candidate.ts");
@@ -486,8 +565,53 @@ test("candidate: with nothing else new, a snapshot lagging main's pins (a marker
   } finally { process.chdir(old); }
 });
 
+for (const [field, value] of Object.entries({ set: "candidate", system: "x86_64-linux", group: "stable", half: "half1" })) {
+  test(`NixOS stable: a mislabeled ${field} cannot justify a snapshot move`, () => {
+    const dir = results({});
+    const logs: string[] = [];
+    const put = (system: string, group: string, changes = {}) => {
+      const file = `stable-final-${system}-${group}.json`;
+      const r = { set: "final", system, group, tree: "T", complete: true, failed: [], ...(group === "next" ? { equivalent: true } : {}), ...changes };
+      writeFileSync(join(dir, file), JSON.stringify(r));
+      return file;
+    };
+    const arm = "aarch64-linux", x86 = "x86_64-linux";
+    for (const system of SYSTEMS) for (const group of ["stable", "next"]) put(system, group);
+    assert.equal(moveOf(dir, "final", "T").move, true);
+    // Swap the two identities so a reader looking only at the contents still finds both.
+    if (field === "system") put(x86, "next", { system: arm });
+    if (field === "group") put(arm, "stable", { group: "next", equivalent: true });
+    const bad = put(arm, "next", { [field]: value });
+    const m = moveOf(dir, "final", "T", (line) => logs.push(line));
+    assert.deepEqual([m.move, m.decided], [false, false]);
+    assert.match(m.reason, /incomplete/);
+    assert.ok(logs.some((line) => line.includes(bad) && line.includes(field) && line.includes(value)));
+  });
+}
+
+test("NixOS stable: branch halves are not whole groups", () => {
+  const dir = results({});
+  for (const system of SYSTEMS) for (const group of ["stable", "next"]) for (const half of STABLE_HALVES) {
+    const r = { set: "branch", system, group, half, tree: "T", complete: true, failed: [], branch: [] };
+    writeFileSync(join(dir, `stable-branch-${system}-${group}-${half}.json`), JSON.stringify(r));
+  }
+  const m = moveOf(dir, "branch", "T");
+  assert.equal(m.stable, "incomplete");
+  assert.match(m.reason, /incomplete/);
+});
+
+test("narrowing: a stable half cannot stand in for a whole baseline group", () => {
+  const dir = results({});
+  stableResults(dir, "main");
+  const file = "stable-main-aarch64-linux-stable.json";
+  const r = JSON.parse(readFileSync(join(dir, file), "utf8"));
+  writeFileSync(join(dir, file), JSON.stringify({ ...r, half: "half2" }));
+  const logs: string[] = [];
+  assert.equal(narrowMod.stableOutcome(load(dir, (line) => logs.push(line)), "main"), "incomplete");
+  assert.ok(logs.some((line) => line.includes(file) && line.includes("half")));
+});
+
 test("NixOS stable: moveOf says whether its verdict is decided; open stable-behind issues name the stuck trees", async () => {
-  const { moveOf } = await import("../scripts/ci/stable.ts");
   const { stuckTrees } = await import("../scripts/ci/issues.ts");
   const dir = mkdtempSync(join(tmpdir(), "move-"));
   const put = (system: string, group: string, r: object) => writeFileSync(join(dir, `stable-final-${system}-${group}.json`), JSON.stringify({ set: "final", system, group, tree: "T", complete: true, failed: [], ...r }));

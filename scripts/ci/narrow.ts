@@ -44,30 +44,29 @@ const named = (i: Input) => (i.to ? `${i.name} ${i.to}` : i.name);
 // - An input that fails alone is held (test-failed, keyed by its release's
 //   fingerprint); one that passes alone but fails in the final tree is held
 //   as combination-failed.
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { readResult } from "../lib/result.ts";
 import { SYSTEMS } from "../lib/util.ts";
 import { obs, type Observation } from "../update.ts";
 import { load as loadCandidate, rules, tree, type Input } from "./candidate.ts";
+import type { StableResult } from "./stable.ts";
 import type { Result } from "./test.ts";
 import { TEST_PARTS } from "../lib/parts.ts";
 
 export type Outcome = "pass" | "fail" | "incomplete";
 export type Sets = Map<string, Map<string, Result>> & { stable?: Map<string, Map<string, { complete: boolean; failed: string[]; tree?: string }>> };
 
-export function load(dir: string): Sets {
+export function load(dir: string, log = console.error): Sets {
   const sets: Sets = new Map();
   if (!existsSync(dir)) return sets;
   for (const system of SYSTEMS) {
     for (const f of readdirSync(dir)) {
       const m = new RegExp(`^result-(.+)-${system}\\.json$`).exec(f);
       if (!m) continue;
-      try {
-        const r: Result = JSON.parse(readFileSync(join(dir, f), "utf8"));
-        if (r.set !== m[1] || r.system !== system || r.part !== null) continue;
-        if (!sets.has(m[1])) sets.set(m[1], new Map());
-        sets.get(m[1])!.set(system, r);
-      } catch { /* a forged or broken file counts as missing */ }
+      const r = readResult<Result>(dir, f, { set: m[1], system, part: null }, log);
+      if (!r) continue;
+      if (!sets.has(m[1])) sets.set(m[1], new Map());
+      sets.get(m[1])!.set(system, r);
     }
   }
   // NixOS stable's group results (stable.ts), by set and system.
@@ -75,14 +74,10 @@ export function load(dir: string): Sets {
   for (const f of readdirSync(dir)) {
     const m = /^stable-(.+)-(x86_64-linux|aarch64-linux)-stable\.json$/.exec(f);
     if (!m) continue;
-    try {
-      const r = JSON.parse(readFileSync(join(dir, f), "utf8"));
-      // stable.ts's own shape and identity, not just the file's name.
-      if (r?.set !== m[1] || r?.system !== m[2] || r?.group !== "stable" || typeof r?.complete !== "boolean"
-        || !Array.isArray(r?.failed) || typeof r?.tree !== "string") continue;
-      if (!sets.stable.has(m[1])) sets.stable.set(m[1], new Map());
-      sets.stable.get(m[1])!.set(m[2], r);
-    } catch { /* missing */ }
+    const r = readResult<StableResult>(dir, f, { set: m[1], system: m[2], group: "stable", half: undefined }, log);
+    if (!r || typeof r.complete !== "boolean" || !Array.isArray(r.failed) || typeof r.tree !== "string") continue;
+    if (!sets.stable.has(m[1])) sets.stable.set(m[1], new Map());
+    sets.stable.get(m[1])!.set(m[2], r);
   }
   return sets;
 }
@@ -219,8 +214,14 @@ export function decide(inputs: Input[], sets: Sets, expected: Map<string, string
  * systems, on the expected tree. (test-passed comes from publish, once the
  * set has landed.) A failing final holds its inputs as combination-failed. */
 export function verdict(inputs: Input[], sets: Sets, set: string, names: string[], expected: Map<string, string> | null = null): { ok: boolean; observations: Observation[] } {
+  const selected = new Set(names);
+  const chosen = inputs.filter((i) => selected.has(i.name));
+  // Only final tests a selection. Candidate tests every input, including
+  // those that take main's result during narrowing.
+  if (set === "candidate" && (chosen.length !== inputs.length || selected.size !== inputs.length)) {
+    return { ok: false, observations: [obs("update-failed", null, null, "the candidate names do not match the inputs tested together")] };
+  }
   const o = outcome(sets, set, expected);
-  const chosen = inputs.filter((i) => names.includes(i.name));
   const fp = (i: Input) => (i.fingerprint ? { fingerprint: i.fingerprint } : {});
   if (o === "pass" && chosen.some(gated)) {
     // A narrowed final is judged beside main's stable results, which must be
@@ -271,10 +272,11 @@ if (import.meta.main) {
     console.log(`legs=${JSON.stringify(legs(p ?? [], c.inputs))}`);
   } else if (cmd === "decide") {
     console.log(JSON.stringify(decide(c.inputs, sets, expectedTrees(dir)), null, 2));
-  } else if (cmd === "verdict" && a) {
+  } else if (cmd === "verdict" && (a === "candidate" || a === "final")) {
     const names = (b ?? "").split(",").filter(Boolean);
-    const v = verdict(c.inputs, sets, a, names, expectedTrees(dir, a === "final" ? names : null));
-    console.log(JSON.stringify({ ...v, tree: v.ok ? tree(dir, names.join(",")) : null }, null, 2));
+    const expected = expectedTrees(dir, a === "final" ? names : null);
+    const v = verdict(c.inputs, sets, a, names, expected);
+    console.log(JSON.stringify({ ...v, tree: v.ok ? expected.get(a) : null }, null, 2));
   } else {
     console.error("usage: narrow.ts plan|decide|verdict DIR RESULTS [...]");
     process.exit(2);
