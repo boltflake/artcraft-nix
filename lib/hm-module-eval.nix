@@ -128,7 +128,14 @@ let
     sorted (
       map lib.getName (
         builtins.filter (
-          p: !builtins.elem (lib.getName p) (names.all ++ [ "artcraft-nix" ])
+          p:
+          !builtins.elem (lib.getName p) (
+            names.all
+            ++ [
+              "artcraft-nix"
+              "craft-anything-ghidra"
+            ]
+          )
         ) config.home.packages
       )
     );
@@ -136,6 +143,20 @@ let
 
   fontWarnings =
     config: builtins.filter (w: lib.hasPrefix "programs.artcraft.fonts:" w) config.warnings;
+  ghidraWarnings =
+    config:
+    builtins.filter (w: lib.hasPrefix "programs.artcraft.craftAnything.ghidra:" w) config.warnings;
+  hasGhidraDrv =
+    pkgSet: config:
+    builtins.elem pkgSet.craft-anything-ghidra.drvPath (map (p: p.drvPath) config.home.packages);
+  markedWithCraftAnything = import ../pkgs {
+    inherit pkgs;
+    pinsDir = if onStable then ../versions/stable else ../versions;
+    nixpkgs = if onStable then "stable" else "unstable";
+    pinsOverlay = {
+      craft-anything = marker [ "craft-anything" ];
+    };
+  };
   unfreeFonts = [
     "corefonts"
     "microsoft-aptos-fonts"
@@ -450,6 +471,87 @@ let
           programs.artcraft.enable = true;
           programs.artcraft.fonts.folder = "all";
         }).xdg.dataFile;
+
+    # craftAnything.ghidra
+    "craftAnything.ghidra: off by default, leaves craft-anything-ghidra out with no warning" =
+      let
+        c = on { programs.artcraft.enable = true; };
+      in
+      !hasGhidraDrv ours c && ghidraWarnings c == [ ];
+
+    "craftAnything.ghidra: enabled with default apps installs craft-anything-ghidra from the ${setName} set" =
+      let
+        c = on {
+          programs.artcraft = {
+            enable = true;
+            craftAnything.ghidra.enable = true;
+          };
+        };
+      in
+      if available "craft-anything" then
+        hasGhidraDrv ours c && ghidraWarnings c == [ ]
+      else
+        !hasGhidraDrv ours c && ghidraWarnings c != [ ];
+
+    "craftAnything.ghidra: enabled with explicit craft-anything installs craft-anything-ghidra" =
+      let
+        c = on {
+          programs.artcraft = {
+            enable = true;
+            apps = [ "craft-anything" ];
+            craftAnything.ghidra.enable = true;
+          };
+        };
+      in
+      if available "craft-anything" then
+        hasGhidraDrv ours c && ghidraWarnings c == [ ]
+      else
+        !hasGhidraDrv ours c && ghidraWarnings c != [ ];
+
+    "craftAnything.ghidra: enabled without craft-anything selected skips helper and warns" =
+      let
+        excluded = on {
+          programs.artcraft = {
+            enable = true;
+            excludeApps = [ "craft-anything" ];
+            craftAnything.ghidra.enable = true;
+          };
+        };
+        otherOnly = on {
+          programs.artcraft = {
+            enable = true;
+            apps = [ "photocraft" ];
+            craftAnything.ghidra.enable = true;
+          };
+        };
+      in
+      !hasGhidraDrv ours excluded
+      && !hasGhidraDrv ours otherOnly
+      && builtins.any (lib.hasInfix "isn't in the selected apps") (ghidraWarnings excluded)
+      && builtins.any (lib.hasInfix "isn't in the selected apps") (ghidraWarnings otherOnly);
+
+    "craftAnything.ghidra: disabled module installs nothing and emits no warning" =
+      let
+        c = on {
+          programs.artcraft.craftAnything.ghidra.enable = true;
+        };
+      in
+      !hasGhidraDrv ours c && ghidraWarnings c == [ ];
+
+    "craftAnything.ghidra: unavailable craft-anything skips helper and warns" =
+      let
+        c = evalWithPkgs pkgs (moduleFor markedWithCraftAnything) (
+          lib.recursiveUpdate stableOpt {
+            programs.artcraft = {
+              enable = true;
+              apps = [ "craft-anything" ];
+              craftAnything.ghidra.enable = true;
+            };
+          }
+        );
+      in
+      !hasGhidraDrv markedWithCraftAnything c
+      && builtins.any (lib.hasInfix "isn't available") (ghidraWarnings c);
   };
   failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) cases);
 in

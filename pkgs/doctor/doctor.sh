@@ -5,10 +5,12 @@
 # What this build knows comes from its data file (sourced below): NIXPKGS
 # (unstable or stable), PACKAGES (lines "name version storepath bin…"),
 # BLOCKED (the analytics names hostFileBlockAnalytics puts in /etc/hosts),
-# and COMPANIONS (the headless packages, lib/packages.nix).
+# COMPANIONS (the headless packages, lib/packages.nix), and GHIDRA_HELPER
+# (this build's craft-anything-ghidra store path, context dropped).
 # ARTCRAFT_DOCTOR_ROOT (tests only) is prefixed to the system paths it
-# reads; commands (flatpak, gsettings, dbus-send, zenity, rpm, dpkg-query)
-# come from PATH, so tests stub them.
+# reads; ARTCRAFT_DOCTOR_ARCH (tests only) overrides `uname -m` for the
+# Ghidra native decompiler check; commands (flatpak, gsettings, dbus-send,
+# zenity, rpm, dpkg-query) come from PATH, so tests stub them.
 # Paths with a line break in a name (on PATH, links' targets) aren't
 # handled: such a path may be split into several, or lose a line break at
 # its end (init refuses such folders).
@@ -51,6 +53,73 @@ ours() {
   case $1 in /nix/store/*) ;; *) return 1 ;; esac
   grep -qs 'CRAFT_UPDATE_MANAGED_BY' "$1"
 }
+# Whether a resolved analyzeHeadless is artcraft-nix's craft-anything-ghidra
+# companion wrapper.
+oursGhidra() {
+  case $1 in /nix/store/*) ;; *) return 1 ;; esac
+  grep -qs '# artcraft-nix: craft-anything-ghidra' "$1"
+}
+ghidraPlatformDir() {
+  case ${ARTCRAFT_DOCTOR_ARCH:-$(uname -m)} in
+    x86_64 | amd64) printf 'linux_x86_64' ;;
+    aarch64 | arm64) printf 'linux_arm_64' ;;
+    *) ;;
+  esac
+}
+# Read-only check of a JDK home directory against $minJava (sets jdkStatus,
+# jdkVer, jdkMajor and jdkDetail). Never executes java.
+inspectJdkDir() {
+  local dir=$1 line val
+  jdkStatus=
+  jdkVer=
+  jdkMajor=
+  jdkDetail=
+  if [ ! -d "$dir" ]; then
+    jdkStatus=missing
+    jdkDetail="$dir is not a readable directory"
+    return 0
+  fi
+  if [ ! -x "$dir/bin/java" ] || [ -d "$dir/bin/java" ]; then
+    jdkStatus=no_java
+    jdkDetail="$dir/bin/java is missing or not executable"
+    return 0
+  fi
+  if [ ! -x "$dir/bin/javac" ] || [ -d "$dir/bin/javac" ]; then
+    jdkStatus=no_javac
+    jdkDetail="$dir/bin/javac is missing or not executable (Ghidra requires a JDK, not a JRE)"
+    return 0
+  fi
+  if [ ! -r "$dir/release" ]; then
+    jdkStatus=no_release
+    jdkDetail="$dir/release is missing or unreadable"
+    return 0
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    case $line in
+      JAVA_VERSION=*)
+        val=${line#JAVA_VERSION=}
+        val=${val#\"}
+        val=${val%\"}
+        jdkVer=$val
+        ;;
+    esac
+  done < "$dir/release"
+  if [[ $jdkVer =~ ^([0-9]+) ]]; then
+    jdkMajor=${BASH_REMATCH[1]}
+  else
+    jdkStatus=bad_release
+    jdkDetail="could not read JAVA_VERSION from $dir/release"
+    return 0
+  fi
+  if [ "$jdkMajor" -lt "$minJava" ]; then
+    jdkStatus=too_old
+    jdkDetail="Java $jdkVer in $dir is older than Java $minJava"
+    return 0
+  fi
+  jdkStatus=ok
+  jdkDetail="Java $jdkVer"
+}
 
 # A program can come from more than one package. Keep declaration order
 # for both PATH and /usr/bin, and all possible providers for each program.
@@ -67,11 +136,14 @@ while read -r name version store bins; do
 done <<< "$PACKAGES"
 
 section "The apps on PATH"
-installed=0 desktop=0
+installed=0 desktop=0 hasCraftAnything=0
 for b in "${programs[@]}"; do
   mapfile -t found < <(onPath "$b")
   [ ${#found[@]} -gt 0 ] || continue
   installed=$((installed + 1))
+  case $b in
+    craft-anything | craft-anything-cli) hasCraftAnything=1 ;;
+  esac
   first=${found[0]#*$'\t'}
   shown=${found[0]%%$'\t'*}
   v=${first#/nix/store/*-}
@@ -342,6 +414,208 @@ if [ -d "$roleEtc" ]; then
       ok "/usr/local/share/fonts/$rname links the module's $rname role fonts"
     fi
   done
+fi
+
+if [ "$hasCraftAnything" = 1 ]; then
+  section "Craft Anything Deep mode (Ghidra)"
+  ghHint="configured or managed installs in Craft Anything still take precedence — check with: craft-anything-cli --json engines-list"
+  mapfile -t ghFound < <(onPath analyzeHeadless)
+  if [ ${#ghFound[@]} -eq 0 ]; then
+    mapfile -t ghPrefixed < <(onPath ghidra-analyzeHeadless)
+    if [ ${#ghPrefixed[@]} -gt 0 ]; then
+      prefixedShown=${ghPrefixed[0]%%$'\t'*}
+      note "ghidra-analyzeHeadless is on PATH ($prefixedShown), but Craft Anything looks for analyzeHeadless; enable programs.artcraft.craftAnything.ghidra.enable = true (or install craft-anything-ghidra) for Deep mode; $ghHint"
+    else
+      note "no analyzeHeadless on PATH (Deep mode is optional; enable programs.artcraft.craftAnything.ghidra.enable = true or install craft-anything-ghidra); $ghHint"
+    fi
+  else
+    ghFirst=${ghFound[0]#*$'\t'}
+    ghShown=${ghFound[0]%%$'\t'*}
+    supportDir=$(dirname -- "$ghFirst")
+    installDir=$(dirname -- "$supportDir")
+    installBase=$(basename -- "$installDir")
+    ghVer=
+    ghMajor=
+    ghMinor=
+    if [[ $installBase =~ ^ghidra_([0-9]+)\.([0-9]+(\.[0-9]+)?) ]]; then
+      ghMajor=${BASH_REMATCH[1]}
+      ghVer="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+      ghMinor=${BASH_REMATCH[2]%%.*}
+    fi
+    appProps=$installDir/Ghidra/application.properties
+    appVer=
+    appJavaMin=
+    if [ -r "$appProps" ]; then
+      while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}
+        case $line in
+          application.version=*)
+            val=${line#application.version=}
+            val=${val#"${val%%[![:space:]]*}"}
+            val=${val%"${val##*[![:space:]]}"}
+            appVer=$val
+            ;;
+          application.java.min=*)
+            val=${line#application.java.min=}
+            val=${val#"${val%%[![:space:]]*}"}
+            val=${val%"${val##*[![:space:]]}"}
+            if [[ $val =~ ^([0-9]+)$ ]]; then
+              appJavaMin=${BASH_REMATCH[1]}
+            fi
+            ;;
+        esac
+      done < "$appProps"
+    fi
+    if [ -z "$ghVer" ] && [[ $appVer =~ ^([0-9]+)\.([0-9]+(\.[0-9]+)?) ]]; then
+      ghMajor=${BASH_REMATCH[1]}
+      ghVer="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+      ghMinor=${BASH_REMATCH[2]%%.*}
+    fi
+    minJava=21
+    if [ -n "$ghMajor" ] && { [ "$ghMajor" -gt 12 ] || { [ "$ghMajor" -eq 12 ] && [ "$ghMinor" -ge 2 ]; }; }; then
+      minJava=25
+    fi
+    if [ -n "$appJavaMin" ] && [ "$appJavaMin" -gt "$minJava" ]; then
+      minJava=$appJavaMin
+    fi
+    launchProps=$supportDir/launch.properties
+    javaOverride=
+    if [ -r "$launchProps" ]; then
+      while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}
+        case $line in
+          JAVA_HOME_OVERRIDE=*)
+            val=${line#JAVA_HOME_OVERRIDE=}
+            val=${val#"${val%%[![:space:]]*}"}
+            val=${val%"${val##*[![:space:]]}"}
+            javaOverride=$val
+            ;;
+        esac
+      done < "$launchProps"
+    fi
+    decompilerBase=$installDir/Ghidra/Features/Decompiler
+    archDir=$(ghidraPlatformDir)
+    decompilerStatus=unknown
+    decompilerPath=
+    if [ ! -d "$decompilerBase/build/os" ] && [ ! -d "$decompilerBase/os" ]; then
+      decompilerStatus=no_tree
+    elif [ -n "$archDir" ]; then
+      if [ -x "$decompilerBase/build/os/$archDir/decompile" ] && [ ! -d "$decompilerBase/build/os/$archDir/decompile" ]; then
+        decompilerPath=$decompilerBase/build/os/$archDir/decompile
+        decompilerStatus=ok
+      elif [ -x "$decompilerBase/os/$archDir/decompile" ] && [ ! -d "$decompilerBase/os/$archDir/decompile" ]; then
+        decompilerPath=$decompilerBase/os/$archDir/decompile
+        decompilerStatus=ok
+      else
+        if [ -d "$decompilerBase/os" ]; then
+          decompilerPath=$decompilerBase/os/$archDir/decompile
+        else
+          decompilerPath=$decompilerBase/build/os/$archDir/decompile
+        fi
+        decompilerStatus=missing
+      fi
+    fi
+
+    if oursGhidra "$ghFirst"; then
+      oursGhidraOk=1
+      if [ -z "$javaOverride" ]; then
+        oursGhidraOk=0
+        problem "analyzeHeadless at $ghShown is missing JAVA_HOME_OVERRIDE in $launchProps" \
+          "rebuild with programs.artcraft.craftAnything.ghidra.enable = true (or reinstall craft-anything-ghidra)"
+      else
+        inspectJdkDir "$javaOverride"
+        if [ "$jdkStatus" != ok ]; then
+          oursGhidraOk=0
+          problem "analyzeHeadless at $ghShown has an unusable Java override ($jdkDetail; needs Java $minJava+ for Ghidra ${ghVer:-unknown})" \
+            "rebuild with programs.artcraft.craftAnything.ghidra.enable = true (or reinstall craft-anything-ghidra)"
+        fi
+      fi
+      if [ "$decompilerStatus" = missing ]; then
+        oursGhidraOk=0
+        problem "analyzeHeadless at $ghShown is missing the $archDir native decompiler ($decompilerPath)" \
+          "use nixpkgs' ghidra via programs.artcraft.craftAnything.ghidra.enable = true (not ghidra-bin)"
+      elif [ "$decompilerStatus" = no_tree ]; then
+        oursGhidraOk=0
+        problem "analyzeHeadless at $ghShown is missing the Ghidra decompiler tree ($decompilerBase)" \
+          "rebuild with programs.artcraft.craftAnything.ghidra.enable = true (or reinstall craft-anything-ghidra)"
+      fi
+      if [ "$oursGhidraOk" = 1 ]; then
+        ghLabel="Ghidra ${ghVer:-unknown}, Java $jdkVer via launch.properties${archDir:+, $archDir decompiler}"
+        if [ -n "${GHIDRA_HELPER:-}" ] && [[ $ghFirst != "$GHIDRA_HELPER"/lib/*/support/analyzeHeadless ]]; then
+          ok "analyzeHeadless: artcraft-nix's ($ghLabel; another build than this doctor's); $ghHint"
+        else
+          ok "analyzeHeadless: artcraft-nix's ($ghLabel); $ghHint"
+        fi
+      fi
+    else
+      ghShadowed=
+      for extra in "${ghFound[@]:1}"; do
+        if oursGhidra "${extra#*$'\t'}"; then
+          ghShadowed=${extra%%$'\t'*}
+          break
+        fi
+      done
+      if [ -n "$ghShadowed" ]; then
+        problem "analyzeHeadless at $ghShown hides artcraft-nix's at $ghShadowed ($ghFirst)" \
+          "remove that copy, or put artcraft-nix's first on PATH"
+      elif [ -n "$javaOverride" ]; then
+        inspectJdkDir "$javaOverride"
+        if [ "$jdkStatus" = ok ] && [ "$decompilerStatus" = ok ]; then
+          hasBootstrapJava=0
+          if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ] && [ ! -d "$JAVA_HOME/bin/java" ]; then
+            hasBootstrapJava=1
+          else
+            mapfile -t bootstrapJava < <(onPath java)
+            [ ${#bootstrapJava[@]} -gt 0 ] && hasBootstrapJava=1
+          fi
+          if [ "$hasBootstrapJava" = 1 ]; then
+            ok "analyzeHeadless at $ghShown (not artcraft-nix's; ${ghVer:+Ghidra $ghVer, }Java $jdkVer via launch.properties, $archDir decompiler); $ghHint"
+          else
+            note "analyzeHeadless at $ghShown (not artcraft-nix's; ${ghVer:+Ghidra $ghVer, }Java $jdkVer via launch.properties, $archDir decompiler); no ambient java/JAVA_HOME found for stock launch.sh bootstrap (a wrapper or Craft Anything may supply it) — $ghHint"
+          fi
+        elif [ "$jdkStatus" != ok ]; then
+          note "analyzeHeadless at $ghShown (not artcraft-nix's) has an unusable JAVA_HOME_OVERRIDE ($jdkDetail; needs Java $minJava+); $ghHint"
+        elif [ "$decompilerStatus" = missing ]; then
+          note "analyzeHeadless at $ghShown (not artcraft-nix's; ${ghVer:+Ghidra $ghVer, }Java $jdkVer via launch.properties) is missing the $archDir native decompiler ($decompilerPath); $ghHint"
+        else
+          note "analyzeHeadless at $ghShown (not artcraft-nix's; ${ghVer:+Ghidra $ghVer, }Java $jdkVer via launch.properties); could not verify the Ghidra decompiler tree — $ghHint"
+        fi
+      elif [ "$decompilerStatus" = no_tree ]; then
+        note "analyzeHeadless at $ghShown (not artcraft-nix's); could not inspect a Ghidra installation tree or private Java (a wrapper may supply them privately) — $ghHint"
+      else
+        ambientJdk=
+        if [ -n "${JAVA_HOME:-}" ]; then
+          ambientJdk=$JAVA_HOME
+        else
+          mapfile -t javaFound < <(onPath java)
+          if [ ${#javaFound[@]} -gt 0 ]; then
+            javaReal=${javaFound[0]#*$'\t'}
+            ambientJdk=$(dirname -- "$(dirname -- "$javaReal")")
+          fi
+        fi
+        if [ -n "$ambientJdk" ]; then
+          inspectJdkDir "$ambientJdk"
+          if [ "$jdkStatus" = ok ] && [ "$decompilerStatus" = ok ]; then
+            ok "analyzeHeadless at $ghShown (not artcraft-nix's; ${ghVer:+Ghidra $ghVer, }ambient Java $jdkVer, $archDir decompiler); $ghHint"
+          elif [ "$decompilerStatus" = missing ]; then
+            note "analyzeHeadless at $ghShown (not artcraft-nix's${ghVer:+, Ghidra $ghVer}) is missing the $archDir native decompiler ($decompilerPath); $ghHint"
+          elif [ "$jdkStatus" != ok ]; then
+            note "analyzeHeadless at $ghShown (not artcraft-nix's${ghVer:+, Ghidra $ghVer}); ambient Java check ($jdkDetail; needs Java $minJava+), though a wrapper may supply Java privately — $ghHint"
+          else
+            note "analyzeHeadless at $ghShown (not artcraft-nix's; ${ghVer:+Ghidra $ghVer, }ambient Java $jdkVer); could not verify the native decompiler — $ghHint"
+          fi
+        elif [ "$decompilerStatus" = missing ]; then
+          note "analyzeHeadless at $ghShown (not artcraft-nix's${ghVer:+, Ghidra $ghVer}) is missing the $archDir native decompiler ($decompilerPath), and no ambient Java was found (a wrapper may supply Java privately) — $ghHint"
+        else
+          note "analyzeHeadless at $ghShown (not artcraft-nix's${ghVer:+, Ghidra $ghVer}); no JAVA_HOME_OVERRIDE or ambient Java found (a wrapper may supply Java privately) — $ghHint"
+        fi
+      fi
+    fi
+    for extra in "${ghFound[@]:1}"; do
+      ep=${extra#*$'\t'}
+      oursGhidra "$ep" || note "analyzeHeadless: another copy further down PATH, at ${extra%%$'\t'*} ($ep)"
+    done
+  fi
 fi
 
 section "Studio's analytics block (hostFileBlockAnalytics)"

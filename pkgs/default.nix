@@ -51,10 +51,14 @@ let
   # package whose release files upstream deleted.
   desktop = lib.filterAttrs (n: p: !builtins.elem n companions && !(p.meta.unavailable or false)) set;
 
+  craftAnythingGhidra = callPackage ./craft-anything-ghidra/package.nix { };
+
   tools = {
-    # `artcraft-nix doctor`, `artcraft-nix-init`, and the font set.
+    # `artcraft-nix doctor`, `artcraft-nix-init`, the font set, and the
+    # optional Ghidra companion for Craft Anything's Deep mode.
+    craft-anything-ghidra = craftAnythingGhidra;
     doctor = callPackage ./doctor/package.nix {
-      inherit nixpkgs;
+      inherit nixpkgs craftAnythingGhidra;
       packages = set;
     };
     init = callPackage ./init/package.nix { };

@@ -248,6 +248,7 @@ See [docs/installation.md](docs/installation.md#nix-on-another-distribution).
 
 | Package | What it is |
 | --- | --- |
+| `craft-anything-ghidra` | Exposes nixpkgs' Ghidra (with OpenJDK 25) as `analyzeHeadless` for Craft Anything's Deep mode ([below](#craft-anything-deep-mode-ghidra)) |
 | `default` | Every desktop app and Studio, in one environment (not the two companions) |
 | `doctor` | `artcraft-nix doctor` ([below](#when-something-isnt-working-artcraft-nix-doctor)) |
 | `fonts` | The fonts listed in the apps, the free ones ([docs/fonts.md](docs/fonts.md)) |
@@ -259,7 +260,8 @@ above (all 18 Craft Apps, `artcraft-studio`, `figcraft-server`,
 (for example `#photocraft-cli`, `#wordcraft-cli`, `#craft-anything-cli`) is
 exposed directly for `nix run`. `packages.<system>.default` is the desktop
 bundle, while `apps.<system>.default` prints the app list and exits 1.
-`fonts` has no executable.
+`fonts` has no executable, and `craft-anything-ghidra` is a `PATH` helper
+rather than a standalone flake app.
 
 **`pdfcraft` and `pdfcraft-cli`:** both install a `pdfcraft-cli` binary from
 the same release. `nix run …#pdfcraft-cli` runs the standalone headless
@@ -292,6 +294,7 @@ two hours old).
 | `fonts.exclude` | `[ ]` | Leave these font entries or groups out. Unknown names fail evaluation. |
 | `fonts.unfree` | `allowUnfree` | Install unfree Office fonts (`aptos`, `corefonts`, `vista-fonts`). |
 | `fonts.folder` | `"all"` | What `/usr/local/share/fonts/artcraft-nix` (and role-font links) holds: `"all"` of `fonts.packages`, `"artcraft"`, or `"none"`. |
+| `craftAnything.ghidra.enable` | `false` | Expose nixpkgs' Ghidra (with OpenJDK 25) on `PATH` as `analyzeHeadless` for Craft Anything's Deep mode, when `craft-anything` is selected and available ([below](#craft-anything-deep-mode-ghidra)). |
 | `hostFileBlockAnalytics` | `false` | Block Studio's two analytics loaders (`www.googletagmanager.com`, `www.clarity.ms`) in `/etc/hosts`, machine-wide ([below](#studios-analytics-hostfileblockanalytics)). |
 
 - **Graphics & portals:** `enable` turns on `hardware.graphics.enable` by
@@ -323,6 +326,45 @@ default, 65 MB without unfree Office fonts; or ~24 MB lean with
 in Home Manager) plus flat role-font links so apps that don't read
 fontconfig can find them. See [docs/fonts.md](docs/fonts.md) for the full
 catalogue, licences, substitutions, unfree rules and folder details.
+
+### Craft Anything Deep mode (Ghidra)
+
+Craft Anything's optional Deep mode uses Ghidra's headless analyzer
+(`analyzeHeadless`). On NixOS, its guided installer downloads unpatched FHS
+Ghidra and JDK 25 binaries that won't run, while nixpkgs' `pkgs.ghidra`
+installs `ghidra-analyzeHeadless` rather than `analyzeHeadless`.
+
+Enable the option in either the NixOS or Home Manager module (or install the
+standalone `craft-anything-ghidra` / `pkgs.artcraft-nix.craft-anything-ghidra`
+package alongside `craft-anything`):
+
+```nix
+programs.artcraft = {
+  enable = true;
+  apps = [ "craft-anything" ]; # or leave null for all desktop apps
+  craftAnything.ghidra.enable = true;
+};
+```
+
+- Leaves `craft-anything` itself unchanged (`as-shipped` contract preserved)
+  and keeps Craft Anything's Clean room / Deep mode toggle under your control.
+- Uses nixpkgs' source-built `pkgs.ghidra` (not `pkgs.ghidra-bin`, which
+  lacks the ARM64 Linux native decompiler), following your
+  `programs.artcraft.nixpkgs` pin (`"unstable"` or `"stable"`).
+- Exports only `bin/analyzeHeadless`: your global `java`, `JAVA_HOME` and
+  `ghidra` stay untouched, while sibling `launch.properties`
+  (`JAVA_HOME_OVERRIDE`) and the wrapper supply OpenJDK 25 privately even
+  without ambient Java or with an older JDK on `PATH`.
+- Craft Anything checks `engines.ghidra.install_dir` and its managed engine
+  store (`~/.config/craft-anything/engines/ghidra/`, or under
+  `$CRAFT_ANYTHING_CONFIG_DIR`) **before** `PATH`; if you previously tried
+  the in-app Ghidra download button, remove that managed copy so `PATH` wins.
+  Verify what Craft Anything sees with:
+
+```sh
+craft-anything-cli --json engines-list
+artcraft-nix doctor
+```
 
 ### FigCraft server: `services.figcraft-server`
 
@@ -404,6 +446,10 @@ exits 1 if a problem is found) and checks:
 - the module's font folder links under `/usr/local/share/fonts` (NixOS) or
   `~/.local/share/fonts` (Home Manager) — `artcraft-nix` and role-font
   links;
+- when `craft-anything` (or `craft-anything-cli`) is on `PATH`, whether
+  `analyzeHeadless`, its private JDK and native decompiler are available for
+  Craft Anything's Deep mode
+  ([Craft Anything Deep mode (Ghidra)](#craft-anything-deep-mode-ghidra));
 - Studio's analytics block in `/etc/hosts` and proxies that bypass it.
 
 ```

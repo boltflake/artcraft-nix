@@ -30,6 +30,7 @@ rec {
   all = desktop ++ companions;
   # The tools, which come from no release (and the font set).
   tools = [
+    "craft-anything-ghidra"
     "doctor"
     "fonts"
     "init"
