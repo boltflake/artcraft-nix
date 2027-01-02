@@ -4,8 +4,7 @@
 // stableNextChecks), built apart from the default checks so nothing about
 // NixOS stable can fail or delay them.
 //
-//   node stable.ts SET SYSTEM OUT_DIR --tree=TREE [--group=stable|next] [--parent=TREE]
-//   node stable.ts branch SYSTEM OUT_DIR --tree=TREE --half=half1|half2 [--parent=TREE]
+//   node stable.ts SET SYSTEM OUT_DIR --tree=TREE [--group=stable|next | --half=half1|half2] [--parent=TREE]
 //   node stable.ts SET OUT_DIR --move-json
 //
 // Unpacks TREE (a tree in this repository's objects) and builds the group's
@@ -13,14 +12,19 @@
 // tree, complete, failed, equivalent, branch}, and the smokes' logs under
 // OUT_DIR/smokes/stable-SET-SYSTEM-GROUP/.
 //
-// With --half (branch CI only), both groups' checks of that half
-// (scripts/lib/parts.ts), built together, so what the groups share is built
-// once; one result per group, named stable-branch-SYSTEM-GROUP-HALF.json.
+// With --half (branch CI, and update runs' test and final stages), both
+// groups' checks of that half (scripts/lib/parts.ts) are built together, so
+// what the groups share is built once; one result per group, named
+// stable-SET-SYSTEM-GROUP-HALF.json. merge-parts.ts combines the two halves
+// into stable-SET-SYSTEM-GROUP.json for narrow.ts and publish (--move-json).
 //
-// The stable-next group also runs the equivalence step: with the snapshot
-// moved to TREE's pins, every default check's derivation is unchanged, and
-// the moved tree's stable checks are exactly the stable-next checks just
-// built (same names, same derivations). Only then may publish move the
+// The stable-next group also runs the equivalence step (for non-branch sets):
+// with the snapshot moved to TREE's pins, every default check's derivation is
+// unchanged, and the moved tree's stable checks are exactly the stable-next
+// checks just built (same names, same derivations). With --half, each half
+// checks the full stableChecks/stableNextChecks name sets and its own half's
+// derivations, and the half without module-eval checks `checks.<system>`
+// (recording equivalenceDefaults: true). Only then may publish move the
 // snapshot (--move-json: stable-next passed, complete and equivalent, on both
 // systems). Its evaluations run beside the build, one at a time: each takes a
 // core and some 2.5 GB.
@@ -45,6 +49,9 @@ export interface StableResult {
   /** The equivalence step couldn't be judged (an evaluation error): no
    * verdict on the move, retried. */
   equivalenceUnknown?: boolean;
+  /** stable-next only: this result verified default-check (`checks.<system>`)
+   * equivalence (or `moved === tree`). */
+  equivalenceDefaults?: boolean;
 }
 
 export function unpack(tree: string): string {
@@ -91,12 +98,12 @@ const nix: StableNix = {
  * together, each runs alone: one group's error is never another's.
  * `beside` is given the evaluated groups as their build starts. */
 export async function runGroups(src: string, set: string, system: string, groups: Group[], out: string | null = null, half?: StableHalf, n: StableNix = nix,
-  beside?: (byGroup: Record<Group, Record<string, Check>>) => Promise<unknown>): Promise<StableResult[]> {
+  beside?: (byGroup: Partial<Record<Group, Record<string, Check>>>, all?: Partial<Record<Group, string[]>>) => Promise<unknown> | void): Promise<StableResult[]> {
   const id = (group: Group) => ({ set, system, group, ...(half ? { half } : {}) });
   const unevaluated = async (): Promise<StableResult[]> => {
     if (groups.length === 1) return [{ ...id(groups[0]), complete: false, failed: [] }];
     const alone: StableResult[] = [];
-    for (const g of groups) alone.push(...await runGroups(src, set, system, [g], out, half, n, beside));
+    for (const g of groups) alone.push(...await runGroups(src, set, system, [g], out, half, n, g === "next" ? beside : undefined));
     return alone;
   };
   const attr = `legacyPackages.${system}.ci`;
@@ -104,8 +111,9 @@ export async function runGroups(src: string, set: string, system: string, groups
   // Only the names, then only this half's checks: the module's evaluation
   // takes most of a suite's.
   const only: Partial<Record<Group, string[]>> = {};
+  let all: Record<Group, string[]> | null = null;
   if (half) {
-    const all: Record<Group, string[]> | null = await n.evaluate(src, attr, each(() => "builtins.attrNames"));
+    all = await n.evaluate(src, attr, each(() => "builtins.attrNames"));
     if (!all) return unevaluated();
     for (const g of groups) only[g] = inHalf(g, all[g], half);
   }
@@ -114,7 +122,7 @@ export async function runGroups(src: string, set: string, system: string, groups
   const checks: Record<string, Check> = Object.assign({}, ...groups.map((g) => byGroup[g]));
   const names = Object.keys(checks).filter((c) => !c.endsWith("-run")).sort();
   const building = n.build(names.map((c) => checks[c]));
-  const meanwhile = beside?.(byGroup);
+  const meanwhile = beside?.(byGroup, all ?? undefined);
   await building;
   // Once more, rerunning a failed smoke itself (see test.ts).
   const missing = names.filter((c) => !n.valid(checks[c].out));
@@ -141,32 +149,63 @@ export async function runGroups(src: string, set: string, system: string, groups
   });
 }
 
-export interface Equivalence { equivalent: boolean; why: string; unknown?: boolean }
+export interface Equivalence { equivalent: boolean; why: string; unknown?: boolean; defaultsChecked?: boolean }
+export interface EquivalenceOpts { half?: StableHalf; allNext?: string[]; checkDefaults?: boolean }
 /** The equivalence step (see the top); `next` is the stable-next checks as
  * evaluated for their build. */
-export async function equivalence(tree: string, testedSrc: string, system: string, next: Record<string, Check>, n: Pick<StableNix, "evaluate"> = nix): Promise<Equivalence> {
+export async function equivalence(tree: string, testedSrc: string, system: string, next: Record<string, Check>, n: Pick<StableNix, "evaluate"> = nix, opts?: EquivalenceOpts): Promise<Equivalence> {
   let moved: string;
   try {
     moved = movedTree(tree);
   } catch (e: any) {
     return { equivalent: false, why: e.message, unknown: true };
   }
-  if (moved === tree) return { equivalent: true, why: "the snapshot already equals the tree's pins" };
+  if (moved === tree) return { equivalent: true, why: "the snapshot already equals the tree's pins", defaultsChecked: true };
+  const half = opts?.half;
+  const checkDefaults = half ? (opts.checkDefaults ?? half !== stableHalf("module-eval")) : true;
   const movedSrc = unpack(moved);
   try {
-    const before = await n.evaluate(testedSrc, `checks.${system}`);
-    const after = await n.evaluate(movedSrc, `checks.${system}`);
-    if (!before || !after) return { equivalent: false, why: "the default checks didn't evaluate", unknown: true };
-    const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((c) => before[c]?.drv !== after[c]?.drv);
-    if (changed.length) return { equivalent: false, why: `moving the snapshot changes default checks: ${changed.join(", ")}` };
-    const stable = await n.evaluate(movedSrc, `legacyPackages.${system}.ci.stableChecks`);
+    if (checkDefaults) {
+      const before = await n.evaluate(testedSrc, `checks.${system}`);
+      const after = await n.evaluate(movedSrc, `checks.${system}`);
+      if (!before || !after) return { equivalent: false, why: "the default checks didn't evaluate", unknown: true };
+      const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((c) => before[c]?.drv !== after[c]?.drv);
+      if (changed.length) return { equivalent: false, why: `moving the snapshot changes default checks: ${changed.join(", ")}` };
+    }
+    let stable: Record<string, Check> | null;
+    if (half) {
+      if (!opts.allNext) return { equivalent: false, why: "the stable-next check names weren't evaluated", unknown: true };
+      const movedAll: string[] | null = await n.evaluate(movedSrc, `legacyPackages.${system}.ci.stableChecks`, "builtins.attrNames");
+      if (!movedAll) return { equivalent: false, why: "the stable checks didn't evaluate", unknown: true };
+      const badNext = opts.allNext.filter((c) => !c.startsWith("stable-next-"));
+      if (badNext.length) return { equivalent: false, why: `unexpected stable-next check names: ${badNext.join(", ")}` };
+      const badMoved = movedAll.filter((c) => !c.startsWith("stable-"));
+      if (badMoved.length) return { equivalent: false, why: `unexpected stable check names: ${badMoved.join(", ")}` };
+      const nextSet = new Set(opts.allNext);
+      const unpaired = opts.allNext.filter((c) => c.endsWith("-run") && !nextSet.has(c.slice(0, -4)));
+      if (unpaired.length) return { equivalent: false, why: `unpaired -run stable-next checks: ${unpaired.join(", ")}` };
+      const nextBare = new Set(opts.allNext.map((c) => c.slice("stable-next-".length)));
+      const movedBare = new Set(movedAll.map((c) => c.slice("stable-".length)));
+      const nameDiff = [...new Set([...nextBare, ...movedBare])].filter((c) => !nextBare.has(c) || !movedBare.has(c));
+      if (nameDiff.length) return { equivalent: false, why: `the moved snapshot's stable checks aren't the tested stable-next ones: ${nameDiff.join(", ")}` };
+      const movedMine = inHalf("stable", movedAll, half);
+      stable = await n.evaluate(movedSrc, `legacyPackages.${system}.ci.stableChecks`, checksApply(movedMine));
+    } else {
+      stable = await n.evaluate(movedSrc, `legacyPackages.${system}.ci.stableChecks`);
+    }
     if (!stable) return { equivalent: false, why: "the stable checks didn't evaluate", unknown: true };
     const bare = (o: Record<string, Check>, prefix: string) => new Map(Object.entries(o).map(([name, c]) => [name.slice(prefix.length), c.drv]));
     const a = bare(next, "stable-next-"), b = bare(stable, "stable-");
     const differ = [...new Set([...a.keys(), ...b.keys()])].filter((c) => a.get(c) !== b.get(c));
     return differ.length
       ? { equivalent: false, why: `the moved snapshot's stable checks aren't the tested stable-next ones: ${differ.join(", ")}` }
-      : { equivalent: true, why: "moving the snapshot changes no default check, and gives exactly the tested stable-next checks" };
+      : {
+        equivalent: true,
+        why: checkDefaults
+          ? "moving the snapshot changes no default check, and gives exactly the tested stable-next checks"
+          : `the moved snapshot's ${half} stable checks are exactly the tested stable-next ones`,
+        ...(checkDefaults ? { defaultsChecked: true } : {}),
+      };
   } finally {
     rmSync(movedSrc, { recursive: true, force: true });
   }
@@ -220,10 +259,10 @@ if (import.meta.main) {
   const tree = argv.find((a) => a.startsWith("--tree="))?.slice(7);
   const groupArg = argv.find((a) => a.startsWith("--group="))?.slice(8);
   const half = partArg(argv, STABLE_HALVES, "--half");
-  // A half's result is never a whole group's, which publish reads (moveOf):
-  // branch CI only, and always both groups.
-  if (!set || !system || !out || !tree || ![undefined, ...GROUPS].includes(groupArg as Group) || (half && (set !== "branch" || groupArg))) {
-    console.error("usage: stable.ts SET SYSTEM OUT_DIR --tree=TREE [--group=stable|next] [--parent=TREE], or branch SYSTEM OUT_DIR --tree=TREE --half=half1|half2 [--parent=TREE]");
+  // --half always runs both groups (each half's result carries `half` and
+  // merge-parts.ts combines the two halves into the whole-group file).
+  if (!set || !system || !out || !tree || ![undefined, ...GROUPS].includes(groupArg as Group) || (half && groupArg)) {
+    console.error("usage: stable.ts SET SYSTEM OUT_DIR --tree=TREE [--group=stable|next | --half=half1|half2] [--parent=TREE]");
     process.exit(2);
   }
   const groups: Group[] = half ? GROUPS : [(groupArg ?? "stable") as Group];
@@ -234,8 +273,9 @@ if (import.meta.main) {
   // Stays null when the stable-next checks don't evaluate.
   const step: { equivalence: Promise<Equivalence> | null } = { equivalence: null };
   const beside = groups.includes("next") && set !== "branch"
-    ? (byGroup: Record<Group, Record<string, Check>>) => {
-      step.equivalence = equivalence(tree, src, system, byGroup.next);
+    ? (byGroup: Partial<Record<Group, Record<string, Check>>>, all?: Partial<Record<Group, string[]>>) => {
+      if (!byGroup.next) return;
+      step.equivalence = equivalence(tree, src, system, byGroup.next, nix, half ? { half, allNext: all?.next } : undefined);
       // Its error is thrown where it's awaited, never mid-build.
       return step.equivalence.catch(() => {});
     }
@@ -255,6 +295,7 @@ if (import.meta.main) {
         r.equivalent = eq.equivalent;
         r.equivalence = eq.why;
         if (eq.unknown) r.equivalenceUnknown = true;
+        if (eq.defaultsChecked) r.equivalenceDefaults = true;
       }
       if (parent) r.branch = regressions(r, theirs?.find((t) => t.group === group) ?? null);
       writeJson(join(out, `stable-${set}-${system}-${group}${half ? `-${half}` : ""}.json`), r);

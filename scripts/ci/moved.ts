@@ -10,8 +10,9 @@
 // MAX_ATTEMPTS in a row, shared with publish.ts). Its `main-moved` observation
 // makes issues.ts (precedence) drop the run's verdicts about the old base.
 //
-// Environment: GH_TOKEN, GITHUB_REF, ATTEMPT, DRY_RUN, MOVED (`true` when an
-// earlier job of this run saw it move: a failed look can't undo that).
+// Environment: GH_TOKEN, GITHUB_REF, ATTEMPT, DRY_RUN, STUDIO_HOSTS, MOVED
+// (`true` when an earlier job of this run saw it move: a failed look can't
+// undo that).
 import { writeJson } from "../lib/util.ts";
 import { obs, type Observation } from "../update.ts";
 import { client, type Client } from "./gh.ts";
@@ -52,6 +53,7 @@ export async function restart(gh: Pick<Client, "dispatch">, env: NodeJS.ProcessE
   }
   const inputs: Record<string, string> = { attempt: String(attempt + 1) };
   if (env.DRY_RUN === "true") inputs.dry_run = "true";
+  if (env.STUDIO_HOSTS === "true") inputs.studio_hosts = "true";
   try {
     await gh.dispatch("update.yml", branchOf(env), inputs);
   } catch (e: any) {

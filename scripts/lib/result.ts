@@ -1,10 +1,11 @@
 import { join } from "node:path";
 import { readJson } from "./util.ts";
 
-type Identity = { set: string; system: string } & ({ part: string | null } | { group: string; half: undefined });
+type Identity = { set: string; system: string } & ({ part: string | null } | { group: string; half: string | undefined });
 
 /** The identity comes from the file name. A whole default suite writes
- * part: null, and a whole stable group omits half. */
+ * part: null, a whole stable group omits half, and a stable half writes its
+ * half. */
 export function readResult<T>(dir: string, file: string, expected: Identity, log = console.error): T | null {
   let r;
   try {

@@ -28,6 +28,10 @@ on:
         description: Record every write instead of doing it (runs this ref's scripts)
         type: boolean
         default: false
+      studio_hosts:
+        description: Run the Studio third-party hosts diagnostic even when Studio pins didn't change
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -41,6 +45,7 @@ concurrency:
 
 env:
   DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+  STUDIO_HOSTS: ${{ inputs.studio_hosts && 'true' || 'false' }}
   ATTEMPT: ${{ inputs.attempt }}
   RUN_ID: ${{ github.run_id }}
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -61,6 +66,7 @@ jobs:
       current: ${{ steps.gate.outputs.current }}
       head: ${{ steps.gate.outputs.head }}
       inputs: ${{ steps.candidate.outputs.inputs }}
+      studio-hosts: ${{ steps.candidate.outputs.studio-hosts }}
       candidate-artifact: ${{ steps.candidate-artifact.outputs.artifact-id }}
       obs-artifact: ${{ steps.obs-artifact.outputs.artifact-id }}
       seen-at: ${{ steps.resolve.outputs.seen-at }}
@@ -118,6 +124,14 @@ jobs:
         run: |
           inputs=$(node scripts/ci/candidate.ts make "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/obs/observations-candidate.json")
           echo "inputs=$inputs" >> "$GITHUB_OUTPUT"
+          studio_hosts=false
+          if [ "$STUDIO_HOSTS" = true ] \
+              || jq -e '.studioHostsOpen == true' "$HELD_JSON" > /dev/null \
+              || [[ ",$inputs," == *,artcraft,* || ",$inputs," == *,stable-artcraft,* || ",$inputs," == *,stable-snapshot,* ]] \
+              || { [ -n "$inputs" ] && [ -f versions/stable/artcraft.json ] && ! cmp -s versions/artcraft.json versions/stable/artcraft.json; }; then
+            studio_hosts=true
+          fi
+          echo "studio-hosts=$studio_hosts" >> "$GITHUB_OUTPUT"
           jq -r '.inputs[] | if .files == [] then "\(.name): catching the NixOS-stable snapshot up" else "\(.name): \(.from) -> \(.to)" end' \
             "$RUNNER_TEMP/candidate/inputs.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -161,7 +175,7 @@ jobs:
   # vendor code (it only reads the binary's bytes).
   studio-hosts:
     needs: resolve
-    if: needs.resolve.outputs.current == 'true'
+    if: needs.resolve.outputs.current == 'true' && needs.resolve.outputs.studio-hosts == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     # A diagnostic: its failure is its own finding, never update-failed.
@@ -198,25 +212,48 @@ jobs:
         timeout-minutes: 10
         run: |
           mkdir -p "$RUNNER_TEMP/obs"
-          for scope in default stable; do
-            attr=.#artcraft-studio.src pins=versions
-            [ "$scope" = stable ] && attr=.#legacyPackages.x86_64-linux.stable.artcraft-studio.src pins=versions/stable
-            version=$(jq -r .version "$pins/artcraft.json")
-            out="$RUNNER_TEMP/obs/observations-studio-hosts-$scope.json"
-            # A download or extraction that fails, or runs out of time, is a
-            # finding of its own (scripts/studio-hosts.ts).
-            # 2 x (150 + 45) s, well inside the step's limit, so each scope's
-            # fallback is always written.
-            # Into a file of its own, renamed over the fallback only once
-            # complete: the fallback stands until then.
-            if ! { tarball=$(timeout 150 nix build --no-link --print-out-paths "$attr") \
-                && timeout 45 node scripts/studio-hosts.ts "$tarball" "$scope" "$version" > "$out.new" \
-                && jq -e '.observations | type == "array"' "$out.new" > /dev/null; }; then
-              jq -n --arg s "$scope" --arg v "$version" '{observations: [{kind: "studio-hosts", repo: "(extraction)", channel: $s, version: $v,
-                detail: "Studio'"'"'s hosts couldn'"'"'t be extracted (the download or the extraction failed or ran out of time)"}]}' > "$out.new"
+          work=$(mktemp -d "$RUNNER_TEMP/studio-hosts.XXXXXX")
+          # Temp files live outside $RUNNER_TEMP/obs so a partial file never
+          # enters the uploaded artifact; each scope's file is renamed over
+          # the fallback only once complete.
+          if [ -f versions/stable/artcraft.json ] \
+              && jq -s -e 'map({ version, asset: (.packages["artcraft-studio"]["x86_64-linux"] | { url, hash }), unavailable: ((.unavailable.packages // []) | index("artcraft-studio") != null) }) | .[0] == .[1]' \
+                versions/artcraft.json versions/stable/artcraft.json > /dev/null; then
+            version=$(jq -r .version versions/artcraft.json)
+            if tarball=$(timeout 150 nix build --no-link --print-out-paths .#artcraft-studio.src) \
+                && timeout 45 node scripts/studio-hosts.ts "$tarball" default,stable "$version" > "$work/both.json" \
+                && jq -e '(.observations | type == "array") and ([.observations[] | select(.channel == "default")] | length > 0) and ([.observations[] | select(.channel == "stable")] | length > 0)' "$work/both.json" > /dev/null; then
+              for scope in default stable; do
+                jq --arg s "$scope" '{observations: [.observations[] | select(.channel == $s)]}' "$work/both.json" > "$work/$scope.json"
+                mv "$work/$scope.json" "$RUNNER_TEMP/obs/observations-studio-hosts-$scope.json"
+              done
+            else
+              for scope in default stable; do
+                jq -n --arg s "$scope" --arg v "$version" '{observations: [{kind: "studio-hosts", repo: "(extraction)", channel: $s, version: $v,
+                  detail: "Studio'"'"'s hosts couldn'"'"'t be extracted (the download or the extraction failed or ran out of time)"}]}' > "$work/$scope.json"
+                mv "$work/$scope.json" "$RUNNER_TEMP/obs/observations-studio-hosts-$scope.json"
+              done
             fi
-            mv "$out.new" "$out"
-          done
+          else
+            for scope in default stable; do
+              attr=.#artcraft-studio.src pins=versions
+              [ "$scope" = stable ] && attr=.#legacyPackages.x86_64-linux.stable.artcraft-studio.src pins=versions/stable
+              version=$(jq -r .version "$pins/artcraft.json")
+              out="$RUNNER_TEMP/obs/observations-studio-hosts-$scope.json"
+              # A download or extraction that fails, or runs out of time, is a
+              # finding of its own (scripts/studio-hosts.ts).
+              # 2 x (150 + 45) s, well inside the step's limit, so each scope's
+              # fallback is always written.
+              if ! { tarball=$(timeout 150 nix build --no-link --print-out-paths "$attr") \
+                  && timeout 45 node scripts/studio-hosts.ts "$tarball" "$scope" "$version" > "$work/$scope.json" \
+                  && jq -e '.observations | type == "array"' "$work/$scope.json" > /dev/null; }; then
+                jq -n --arg s "$scope" --arg v "$version" '{observations: [{kind: "studio-hosts", repo: "(extraction)", channel: $s, version: $v,
+                  detail: "Studio'"'"'s hosts couldn'"'"'t be extracted (the download or the extraction failed or ran out of time)"}]}' > "$work/$scope.json"
+              fi
+              mv "$work/$scope.json" "$out"
+            done
+          fi
+          rm -rf "$work"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: obs-artifact
         if: always()
@@ -229,7 +266,8 @@ jobs:
           retention-days: 7
 
   # The full suite on the whole candidate, per architecture, in parts, and
-  # NixOS stable's two groups. No secrets, no write permissions.
+  # NixOS stable's two halves (each running both groups). No secrets, no write
+  # permissions.
   test:
     needs: resolve
     if: needs.resolve.outputs.inputs != ''
@@ -237,7 +275,7 @@ jobs:
       fail-fast: false
       matrix:
         system: [x86_64-linux, aarch64-linux]
-        leg: [apps1, apps2, apps3, studio, flake, default-build, stable, next]
+        leg: [apps1, apps2, apps3, studio, flake, default-build, stable-half1, stable-half2]
     runs-on: ${{ matrix.system == 'aarch64-linux' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 150
     steps:
@@ -257,17 +295,19 @@ jobs:
           [ ! -e "$lock" ] || cp "$lock" flake.lock
       - uses: ./.github/actions/setup
       - name: Test the candidate
-        if: matrix.leg != 'stable' && matrix.leg != 'next'
+        if: matrix.leg != 'stable-half1' && matrix.leg != 'stable-half2'
         timeout-minutes: 80
         run: |
           node scripts/ci/candidate.ts apply "$RUNNER_TEMP/candidate"
           node scripts/ci/test.ts candidate ${{ matrix.system }} "$RUNNER_TEMP/results" --part=${{ matrix.leg }}
       - name: NixOS stable
-        if: ${{ !cancelled() && (matrix.leg == 'stable' || matrix.leg == 'next') }}
+        if: ${{ !cancelled() && (matrix.leg == 'stable-half1' || matrix.leg == 'stable-half2') }}
         timeout-minutes: 80
+        env:
+          HALF: ${{ matrix.leg == 'stable-half1' && 'half1' || 'half2' }}
         run: |
           tree=$(node scripts/ci/candidate.ts tree "$RUNNER_TEMP/candidate")
-          node scripts/ci/stable.ts candidate ${{ matrix.system }} "$RUNNER_TEMP/results" --tree="$tree" --group=${{ matrix.leg }}
+          node scripts/ci/stable.ts candidate ${{ matrix.system }} "$RUNNER_TEMP/results" --tree="$tree" --half="$HALF"
       # Also when the step failed (a part's missing file leaves its suite
       # incomplete); the smokes' logs and screenshots come along.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -424,7 +464,7 @@ jobs:
           retention-days: 7
 
   # The final tree, main plus the inputs that passed alone, gets the full
-  # suite again, in the same parts and stable groups.
+  # suite again, in the same parts and stable halves.
   final:
     needs: [resolve, decide]
     if: always() && needs.decide.outputs.final != ''
@@ -432,7 +472,7 @@ jobs:
       fail-fast: false
       matrix:
         system: [x86_64-linux, aarch64-linux]
-        leg: [apps1, apps2, apps3, studio, flake, default-build, stable, next]
+        leg: [apps1, apps2, apps3, studio, flake, default-build, stable-half1, stable-half2]
     runs-on: ${{ matrix.system == 'aarch64-linux' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 150
     steps:
@@ -454,7 +494,7 @@ jobs:
           esac
       - uses: ./.github/actions/setup
       - name: Test the final candidate
-        if: matrix.leg != 'stable' && matrix.leg != 'next'
+        if: matrix.leg != 'stable-half1' && matrix.leg != 'stable-half2'
         timeout-minutes: 80
         env:
           FINAL: ${{ needs.decide.outputs.final }}
@@ -462,13 +502,14 @@ jobs:
           node scripts/ci/candidate.ts apply "$RUNNER_TEMP/candidate" "$FINAL"
           node scripts/ci/test.ts final ${{ matrix.system }} "$RUNNER_TEMP/results" --part=${{ matrix.leg }}
       - name: NixOS stable
-        if: ${{ !cancelled() && (matrix.leg == 'stable' || matrix.leg == 'next') }}
+        if: ${{ !cancelled() && (matrix.leg == 'stable-half1' || matrix.leg == 'stable-half2') }}
         timeout-minutes: 80
         env:
           FINAL: ${{ needs.decide.outputs.final }}
+          HALF: ${{ matrix.leg == 'stable-half1' && 'half1' || 'half2' }}
         run: |
           tree=$(node scripts/ci/candidate.ts tree "$RUNNER_TEMP/candidate" "$FINAL")
-          node scripts/ci/stable.ts final ${{ matrix.system }} "$RUNNER_TEMP/results" --tree="$tree" --group=${{ matrix.leg }}
+          node scripts/ci/stable.ts final ${{ matrix.system }} "$RUNNER_TEMP/results" --tree="$tree" --half="$HALF"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -687,13 +728,13 @@ jobs:
             || contains(needs.narrow.result, 'cancelled') || contains(needs.decide.result, 'cancelled') || contains(needs.final.result, 'cancelled')
             || contains(needs.publish.result, 'cancelled') || contains(needs.reconcile.result, 'cancelled') }}
           SEEN_AT: ${{ needs.resolve.outputs.seen-at }}
-          STUDIO_EXPECTED: ${{ needs.resolve.outputs.current }}
+          STUDIO_EXPECTED: ${{ needs.resolve.outputs.studio-hosts }}
           STUDIO_OBS: ${{ needs.studio-hosts.outputs.obs-artifact }}
           STUDIO_RESULT: ${{ needs.studio-hosts.result }}
         run: |
           # The Studio diagnostic ran but left no observations (killed before
-          # its upload): its own finding, per scope. Skipped (resolve failed
-          # after its gate) is no finding: update-failed covers the run.
+          # its upload): its own finding, per scope. Skipped (quiet run, or
+          # resolve failed after its gate) is no finding.
           if [ "$STUDIO_EXPECTED" = true ] && [ "$STUDIO_RESULT" != skipped ] && [ -z "$STUDIO_OBS" ]; then
             for scope in default stable; do
               jq -n --arg s "$scope" '{observations: [{kind: "studio-hosts", repo: "(extraction)", channel: $s, version: null,

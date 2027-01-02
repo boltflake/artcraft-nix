@@ -9,7 +9,7 @@
 // on that ref; the run then ends as a success with every later job skipped.
 //
 // Prints `current=true|false` (for $GITHUB_OUTPUT). Environment: DRY_RUN,
-// ATTEMPT (passed on), GITHUB_REF_NAME, RUNNER_TEMP.
+// ATTEMPT, STUDIO_HOSTS (passed on), GITHUB_REF_NAME, RUNNER_TEMP.
 import { join } from "node:path";
 import { tryRun, writeJson } from "../lib/util.ts";
 import { client } from "./gh.ts";
@@ -17,6 +17,14 @@ import { client } from "./gh.ts";
 export function current(workflowSha: string, head: string): boolean {
   if (workflowSha === head) return true;
   return tryRun("git", ["diff", "--quiet", workflowSha, head, "--", ".github", "scripts", "shared"]).status === 0;
+}
+
+export function dispatchInputs(env: NodeJS.ProcessEnv): Record<string, string> {
+  return {
+    attempt: env.ATTEMPT ?? "0",
+    dry_run: env.DRY_RUN ?? "false",
+    ...(env.STUDIO_HOSTS === "true" ? { studio_hosts: "true" } : {}),
+  };
 }
 
 if (import.meta.main) {
@@ -29,10 +37,7 @@ if (import.meta.main) {
     console.log("current=true");
   } else {
     const gh = client();
-    await gh.dispatch("update.yml", process.env.GITHUB_REF_NAME ?? "main", {
-      attempt: process.env.ATTEMPT ?? "0",
-      dry_run: process.env.DRY_RUN ?? "false",
-    });
+    await gh.dispatch("update.yml", process.env.GITHUB_REF_NAME ?? "main", dispatchInputs(process.env));
     console.log("current=false");
     if (gh.actions) writeJson(join(process.env.RUNNER_TEMP ?? ".", "dry-run-gate.json"), gh.actions);
   }

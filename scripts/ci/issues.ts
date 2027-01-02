@@ -175,6 +175,12 @@ export function stuckTrees(issues: Issue[]): string[] {
   return out;
 }
 
+/** Whether any open `studio-hosts` issue exists (so update.yml runs the
+ * Studio hosts diagnostic on quiet runs too, to close it once fixed). */
+export function hasStudioHostsIssue(issues: Issue[]): boolean {
+  return issues.some((i) => i.state === "open" && metaOf(i)?.key.split("/")[0] === "studio-hosts");
+}
+
 /** The releases held by open issues, as the updater reads them (HELD_JSON). */
 export function heldReleases(issues: Issue[]): { repo: string; version: string; fingerprint: string }[] {
   const held: { repo: string; version: string; fingerprint: string }[] = [];
