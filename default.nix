@@ -5,6 +5,7 @@
 #   artcraft-nix = import (fetchTarball "https://github.com/boltflake/artcraft-nix/archive/main.tar.gz") { };
 #     artcraft-nix.photocraft               this system's packages, at the top level
 #     artcraft-nix.nixosModules.default     the NixOS module
+#     artcraft-nix.homeManagerModules.default the Home Manager module
 #     artcraft-nix.overlays.default         the overlay
 #     artcraft-nix.flake                    every flake output, by system
 #
@@ -47,7 +48,7 @@ in
 # A system without packages keeps its stub (lib/unsupported.nix).
 (if packages ? photocraft then removeAttrs packages [ "default" ] else packages)
 // {
-  inherit (flake) nixosModules overlays;
+  inherit (flake) nixosModules homeManagerModules overlays;
   inherit flake;
   # The whole suite (the flake's `default`), under a name nix-env can show.
   suite = packages.default or null;

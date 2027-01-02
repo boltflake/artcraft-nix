@@ -113,10 +113,12 @@ let
     nixosPath = path;
   };
 
+  hm-module-eval = pkgs.callPackage ./hm-module-eval.nix { inherit self; };
+
   no-self-rev = runCommand "no-self-rev" { } ''
     # The flake's own revision only (a fetcher's `rev = …` is fine).
     if grep -rnE '\b(self|sourceInfo)\.(rev|shortRev|dirtyRev|dirtyShortRev|lastModified|lastModifiedDate|narHash)\b|\bsourceInfo\b' \
-        ${../flake.nix} ${../pkgs} ${../nixos} \
+        ${../flake.nix} ${../pkgs} ${../nixos} ${../home-manager} \
         $(find ${./.} -name '*.nix' ! -name checks.nix); then
       echo "the Nix code above refers to the flake's revision"; exit 1
     fi
@@ -190,6 +192,37 @@ let
             }
           ];
         }).config;
+      hm =
+        (lib.evalModules {
+          modules = [
+            {
+              options = {
+                home.packages = lib.mkOption {
+                  type = lib.types.listOf lib.types.package;
+                  default = [ ];
+                };
+                fonts.fontconfig.enable = lib.mkEnableOption "fontconfig configuration";
+                xdg.dataFile = lib.mkOption {
+                  type = lib.types.attrsOf (
+                    lib.types.submodule {
+                      options.source = lib.mkOption {
+                        type = lib.types.path;
+                      };
+                    }
+                  );
+                  default = { };
+                };
+                warnings = lib.mkOption {
+                  type = lib.types.listOf lib.types.str;
+                  default = [ ];
+                };
+              };
+              config._module.args.pkgs = pkgs;
+            }
+            plain.homeManagerModules.default
+            { programs.artcraft.enable = true; }
+          ];
+        }).config;
       overlaid = import path {
         inherit system;
         overlays = [ plain.overlays.default ];
@@ -202,6 +235,7 @@ let
       ) (releasePackages ++ names.tools);
       "every flake output is there; `default` is `suite`" =
         plain.flake ? nixosModules
+        && plain.flake ? homeManagerModules
         && plain.flake ? overlays
         && !(plain ? default)
         && drv plain.suite == drv packages.default;
@@ -210,6 +244,13 @@ let
           some = lib.findFirst available null names.desktop;
         in
         some != null && builtins.elem packages.${some}.drvPath (map drv nixos.environment.systemPackages);
+      "its Home Manager module installs the apps and links fonts" =
+        let
+          some = lib.findFirst available null names.desktop;
+        in
+        some != null
+        && builtins.elem packages.${some}.drvPath (map drv hm.home.packages)
+        && hm.xdg.dataFile ? "fonts/artcraft-nix";
       "its overlay works" = drv overlaid.artcraft-nix.gridcraft == drv packages.gridcraft;
       "its stable set has the flake's stable names, and none elsewhere" =
         builtins.attrNames plain.stable == builtins.attrNames self.legacyPackages.${system}.stable
@@ -1255,6 +1296,7 @@ in
     default-build
     aggregate
     module-eval
+    hm-module-eval
     no-self-rev
     overlay
     no-flakes

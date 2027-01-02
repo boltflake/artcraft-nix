@@ -78,6 +78,10 @@
               nixosPath = stableSrc;
               onStable = true;
             };
+            hm-module-eval = (stablePkgsFor system).callPackage ./lib/hm-module-eval.nix {
+              inherit self set;
+              onStable = true;
+            };
             # The fonts on NixOS stable's packages (the module installs the
             # user's own nixpkgs' fonts).
             font-catalogue = (stablePkgsFor system).callPackage ./lib/font-catalogue.nix { };
@@ -139,6 +143,15 @@
 
       nixosModules = rec {
         artcraft = import ./nixos/module.nix {
+          inherit (self) packages;
+          # programs.artcraft.nixpkgs = "stable": only evaluated when chosen.
+          stable = lib.mapAttrs (_: l: l.stable) self.legacyPackages;
+        };
+        default = artcraft;
+      };
+
+      homeManagerModules = rec {
+        artcraft = import ./home-manager/module.nix {
           inherit (self) packages;
           # programs.artcraft.nixpkgs = "stable": only evaluated when chosen.
           stable = lib.mapAttrs (_: l: l.stable) self.legacyPackages;

@@ -130,8 +130,9 @@ All options are in [The NixOS module](#the-nixos-module).
 <summary><b>Without flakes</b></summary>
 <br>
 
-Everything the flake has (the packages, the NixOS module and the overlay)
-also works with `nix-env`, `nix-shell`, `nix-build` or an `import`:
+Everything the flake has (the packages, the NixOS and Home Manager modules,
+and the overlay) also works with `nix-env`, `nix-shell`, `nix-build` or an
+`import`:
 
 ```sh
 # Install one app for your user (run it again to update):
@@ -162,7 +163,35 @@ in
 <summary><b>Home Manager</b></summary>
 <br>
 
-There's no Home Manager module; the packages work in `home.packages`:
+Import `homeManagerModules.default` and enable `programs.artcraft`:
+
+```nix
+{ inputs, ... }:
+{
+  imports = [ inputs.artcraft-nix.homeManagerModules.default ];
+
+  programs.artcraft = {
+    enable = true;                        # every desktop app, Studio, fonts and `artcraft-nix doctor`
+
+    # Optional: uncomment what you need
+    # apps = [ "photocraft" "pdfcraft" ]; # install only these (companions too: "pdfcraft-cli", "figcraft-server")
+    # excludeApps = [ "artcraft-studio" ];# or leave some out
+    # nixpkgs = "stable";                 # NixOS stable's libraries (default: unstable)
+  };
+}
+```
+
+The module installs the apps, `artcraft-nix doctor` and the fonts into
+`home.packages`, enables `fonts.fontconfig.enable` by default when fonts
+are installed, and links `~/.local/share/fonts/artcraft-nix` (plus flat
+`carlito`, `liberation` and `dejavu` role-font links when present) via
+`xdg.dataFile`, without needing root. Options match the
+[NixOS module](#the-nixos-module) except the system-wide ones
+(`hostFileBlockAnalytics` and `hardware.graphics.enable` aren't in the Home
+Manager module, and `fonts.folder` takes `"artcraft"` (default) or
+`"none"`).
+
+Without the module, the packages also work directly in `home.packages`:
 
 ```nix
 { inputs, pkgs, ... }:
@@ -176,8 +205,8 @@ There's no Home Manager module; the packages work in `home.packages`:
 ```
 
 The apps need GL or Vulkan drivers: on NixOS set
-`hardware.graphics.enable = true;` in the system configuration (the module
-does it for you). On another distribution, see below.
+`hardware.graphics.enable = true;` in the system configuration (the NixOS
+module does it for you). On another distribution, see below.
 
 </details>
 
@@ -309,6 +338,18 @@ With `enable`, the module also sets `hardware.graphics.enable` (as a
 default you can override) when it installs a desktop app or Studio: they
 draw with GL or Vulkan. The headless companions alone don't need it.
 
+**Home Manager** (`homeManagerModules.default` /
+`homeManagerModules.artcraft`) provides the same `programs.artcraft`
+options at user scope — everything in the table above except
+`hostFileBlockAnalytics` (which edits `/etc/hosts` and requires root) and
+`fonts.folder = "all"` (Home Manager has no separate `fonts.packages`, so
+`fonts.folder` defaults to `"artcraft"` and takes `"artcraft"` or `"none"`,
+linking under `~/.local/share/fonts` via `xdg.dataFile`). It installs
+packages into `home.packages` and enables `fonts.fontconfig.enable` by
+default when fonts are installed; configure graphics drivers in your NixOS
+system configuration (`hardware.graphics.enable = true;`) or run through
+nixGL on another distribution.
+
 **File dialogs** (Open, Save) use the XDG desktop portal, and fall back to
 `zenity` if it's on `PATH`. Desktop environments bring their own portal; on
 a bare window manager, enable one (`xdg.portal.enable = true;` with a
@@ -410,8 +451,9 @@ aliases wouldn't help, since the apps match names themselves.
 
 **The font folder.** Six of the apps (WordCraft, GridCraft, DesignCraft,
 FilmCraft, TextureCraft and AniCraft) don't read fontconfig, so on NixOS
-they can't see `fonts.packages`. They do look in `/usr/local/share/fonts`,
-so the module links `/usr/local/share/fonts/artcraft-nix` to the system's
+they can't see `fonts.packages`. They do look in `/usr/local/share/fonts`
+and `~/.local/share/fonts`. On NixOS, the module links
+`/usr/local/share/fonts/artcraft-nix` to the system's
 fonts (plus flat `carlito`, `liberation` and `dejavu` links when those
 packages are in the folder's font set, so GridCraft's fixed-path role
 loader finds Carlito, Liberation and DejaVu with real bold and italic
@@ -419,7 +461,14 @@ faces), and you no
 longer need copies of them in `~/.local/share/fonts`. `fonts.folder` picks
 what the link shows: `"all"` of `fonts.packages` (the default), only the
 `"artcraft"` fonts, or `"none"`. Nothing already in
-`/usr/local/share/fonts` is changed. One limit: GridCraft's Python cells
+`/usr/local/share/fonts` is changed. On Home Manager, `fonts.folder`
+defaults to `"artcraft"` (or `"none"`) and links
+`~/.local/share/fonts/artcraft-nix` (plus flat `carlito`, `liberation` and
+`dejavu` links when present) via `xdg.dataFile`, requiring no root; note
+that GridCraft's fixed-path role loader currently checks
+`/usr/local/share/fonts` rather than `~/.local/share/fonts` for its built-in
+cell roles, while the apps' installed-font scanner reads
+`~/.local/share/fonts`. One limit: GridCraft's Python cells
 run in a sandbox that can't follow the link, so their plots don't get
 these fonts.
 
@@ -742,9 +791,10 @@ The module installs `artcraft-nix doctor`; without it, run
   ICDs), or on another distribution whether you're running under nixGL;
 - whether a desktop portal answers on the session bus, or `zenity` is there,
   for file dialogs;
-- the module's font folder links under `/usr/local/share/fonts`
-  (`artcraft-nix` and role-font links), which some apps need to see the
-  system's fonts ([Fonts](#fonts-programsartcraftfonts));
+- the module's font folder links under `/usr/local/share/fonts` (NixOS) or
+  `~/.local/share/fonts` (Home Manager) — `artcraft-nix` and role-font
+  links — which some apps need to see Nix-installed fonts
+  ([Fonts](#fonts-programsartcraftfonts));
 - Studio's analytics block in `/etc/hosts`, and proxies that bypass it.
 
 ```
