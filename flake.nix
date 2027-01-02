@@ -246,6 +246,12 @@
             inherit self;
             pkgs = pkgsFor system;
           };
+          # Real end-to-end Deep mode check with nixpkgs' Ghidra + OpenJDK 25
+          # (lib/craft-anything-ghidra-test.nix); apart from `checks` because
+          # Ghidra is ~517 MB compressed per architecture.
+          craftAnythingGhidra = (pkgsFor system).callPackage ./lib/craft-anything-ghidra-test.nix {
+            inherit (self.packages.${system}) craft-anything craft-anything-ghidra doctor;
+          };
         };
       });
 

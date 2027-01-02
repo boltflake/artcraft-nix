@@ -14,6 +14,7 @@
   findutils,
   dbus,
   packages,
+  craftAnythingGhidra ? null,
   nixpkgs ? "unstable",
 }:
 let
@@ -35,6 +36,9 @@ let
     PACKAGES=${lib.escapeShellArg (lib.concatStringsSep "\n" rows)}
     BLOCKED=${lib.escapeShellArg (toString blocked)}
     COMPANIONS=${lib.escapeShellArg (toString names.companions)}
+    GHIDRA_HELPER=${
+      lib.escapeShellArg (if craftAnythingGhidra != null then plain craftAnythingGhidra else "")
+    }
   '';
 in
 writeShellApplication {

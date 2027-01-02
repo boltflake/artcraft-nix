@@ -27,6 +27,7 @@ let
     ours
     installed
     unavailableWarnings
+    ghidraWarnings
     fontSet
     droppedUnfreeWarnings
     folderOf
@@ -68,7 +69,7 @@ in
   config = lib.mkMerge [
     (lib.mkIf cfg.enable {
       home.packages = installed ++ [ ours.doctor ];
-      warnings = unavailableWarnings;
+      warnings = unavailableWarnings ++ ghidraWarnings;
     })
     (lib.mkIf (cfg.enable && cfg.fonts.enable) (
       lib.mkMerge [

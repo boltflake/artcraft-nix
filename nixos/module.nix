@@ -30,6 +30,7 @@ let
     isUnavailable
     installed
     unavailableWarnings
+    ghidraWarnings
     fontSet
     droppedUnfreeWarnings
     folderOf
@@ -110,7 +111,7 @@ in
       hardware.graphics.enable = lib.mkIf (lib.any (n: !lib.elem n names.companions) (
         builtins.filter (n: !isUnavailable n) chosen
       )) (lib.mkDefault true);
-      warnings = unavailableWarnings;
+      warnings = unavailableWarnings ++ ghidraWarnings;
     })
     (lib.mkIf (cfg.enable && cfg.fonts.enable) (
       lib.mkMerge [

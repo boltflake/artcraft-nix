@@ -240,6 +240,12 @@ has some), `<app>-libs` (every `dlopen` library resolves), `as-shipped`
 - `dlopen`ed libraries go in the RPATH (`runtimeDependencies`, library
   outputs), never in a wrapper's `LD_LIBRARY_PATH`.
 - No guard lists: the Craft Apps have no self-install commands.
+- External tool integrations (such as `pkgs/craft-anything-ghidra`, exposed
+  under `names.tools` and `programs.artcraft.craftAnything.ghidra.enable`)
+  stay in separate opt-in tool packages so release packages keep their
+  `as-shipped` contract and default closures stay small. Verify real
+  end-to-end Ghidra decompilation with
+  `nix build .#legacyPackages.<system>.ci.craftAnythingGhidra`.
 
 ### The font catalogue
 

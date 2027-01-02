@@ -56,6 +56,142 @@ let
     ln -s ${fakeHmFonts} $out/.local/share/fonts/artcraft-nix
     ln -s ${fakeHmRoleFonts}/share/fonts/truetype $out/.local/share/fonts/carlito
   '';
+  fakeCraftAnythingGui = fakePackage "craft-anything" [ "craft-anything" ];
+  fakeCraftAnythingCli = fakePackage "craft-anything" [ "craft-anything-cli" ];
+  fakeCraftAnythingBoth = fakePackage "craft-anything" [
+    "craft-anything"
+    "craft-anything-cli"
+  ];
+  fakeJdk25 = runCommand "fake-openjdk-25.0.5" { } ''
+    mkdir -p $out/lib/openjdk/bin
+    printf '#!${stdenv.shell}\nexit 0\n' > $out/lib/openjdk/bin/java
+    printf '#!${stdenv.shell}\nexit 0\n' > $out/lib/openjdk/bin/javac
+    chmod +x $out/lib/openjdk/bin/java $out/lib/openjdk/bin/javac
+    echo 'JAVA_VERSION="25.0.5.1"' > $out/lib/openjdk/release
+  '';
+  fakeJre25 = runCommand "fake-jre-25.0.5" { } ''
+    mkdir -p $out/lib/openjdk/bin
+    printf '#!${stdenv.shell}\nexit 0\n' > $out/lib/openjdk/bin/java
+    chmod +x $out/lib/openjdk/bin/java
+    echo 'JAVA_VERSION="25.0.5.1"' > $out/lib/openjdk/release
+  '';
+  fakeJdk21 = runCommand "fake-openjdk-21.0.5" { } ''
+    mkdir -p $out/lib/openjdk/bin
+    printf '#!${stdenv.shell}\nexit 0\n' > $out/lib/openjdk/bin/java
+    printf '#!${stdenv.shell}\nexit 0\n' > $out/lib/openjdk/bin/javac
+    chmod +x $out/lib/openjdk/bin/java $out/lib/openjdk/bin/javac
+    echo 'JAVA_VERSION="21.0.5"' > $out/lib/openjdk/release
+  '';
+  fakeGhidraHelper = runCommand "craft-anything-ghidra-12.2" { } ''
+    mkdir -p $out/bin $out/lib/ghidra_12.2_NIX/support \
+      $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/linux_x86_64 \
+      $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/linux_arm_64
+    printf '#!${stdenv.shell}\n# artcraft-nix: craft-anything-ghidra\nexit 0\n' \
+      > $out/lib/ghidra_12.2_NIX/support/analyzeHeadless
+    chmod +x $out/lib/ghidra_12.2_NIX/support/analyzeHeadless
+    echo "JAVA_HOME_OVERRIDE=${fakeJdk25}/lib/openjdk" \
+      > $out/lib/ghidra_12.2_NIX/support/launch.properties
+    printf '#!${stdenv.shell}\nexit 0\n' \
+      > $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/linux_x86_64/decompile
+    printf '#!${stdenv.shell}\nexit 0\n' \
+      > $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/linux_arm_64/decompile
+    chmod +x $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/*/decompile
+    ln -s ../lib/ghidra_12.2_NIX/support/analyzeHeadless $out/bin/analyzeHeadless
+  '';
+  fakeGhidraHelperOldJava = runCommand "craft-anything-ghidra-12.2-oldjava" { } ''
+    mkdir -p $out/bin $out/lib/ghidra_12.2_NIX/support \
+      $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/linux_x86_64 \
+      $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/linux_arm_64
+    printf '#!${stdenv.shell}\n# artcraft-nix: craft-anything-ghidra\nexit 0\n' \
+      > $out/lib/ghidra_12.2_NIX/support/analyzeHeadless
+    chmod +x $out/lib/ghidra_12.2_NIX/support/analyzeHeadless
+    echo "JAVA_HOME_OVERRIDE=${fakeJdk21}/lib/openjdk" \
+      > $out/lib/ghidra_12.2_NIX/support/launch.properties
+    printf '#!${stdenv.shell}\nexit 0\n' \
+      > $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/linux_x86_64/decompile
+    printf '#!${stdenv.shell}\nexit 0\n' \
+      > $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/linux_arm_64/decompile
+    chmod +x $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/*/decompile
+    ln -s ../lib/ghidra_12.2_NIX/support/analyzeHeadless $out/bin/analyzeHeadless
+  '';
+  fakeGhidraHelperNoOverride = runCommand "craft-anything-ghidra-12.2-nooverride" { } ''
+    mkdir -p $out/bin $out/lib/ghidra_12.2_NIX/support \
+      $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/linux_x86_64 \
+      $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/linux_arm_64
+    printf '#!${stdenv.shell}\n# artcraft-nix: craft-anything-ghidra\nexit 0\n' \
+      > $out/lib/ghidra_12.2_NIX/support/analyzeHeadless
+    chmod +x $out/lib/ghidra_12.2_NIX/support/analyzeHeadless
+    printf '#!${stdenv.shell}\nexit 0\n' \
+      > $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/linux_x86_64/decompile
+    printf '#!${stdenv.shell}\nexit 0\n' \
+      > $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/linux_arm_64/decompile
+    chmod +x $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/*/decompile
+    ln -s ../lib/ghidra_12.2_NIX/support/analyzeHeadless $out/bin/analyzeHeadless
+  '';
+  fakeGhidraHelperNoArm = runCommand "craft-anything-ghidra-12.2-noarm" { } ''
+    mkdir -p $out/bin $out/lib/ghidra_12.2_NIX/support \
+      $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/linux_x86_64
+    printf '#!${stdenv.shell}\n# artcraft-nix: craft-anything-ghidra\nexit 0\n' \
+      > $out/lib/ghidra_12.2_NIX/support/analyzeHeadless
+    chmod +x $out/lib/ghidra_12.2_NIX/support/analyzeHeadless
+    echo "JAVA_HOME_OVERRIDE=${fakeJdk25}/lib/openjdk" \
+      > $out/lib/ghidra_12.2_NIX/support/launch.properties
+    printf '#!${stdenv.shell}\nexit 0\n' \
+      > $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/linux_x86_64/decompile
+    chmod +x $out/lib/ghidra_12.2_NIX/Ghidra/Features/Decompiler/os/linux_x86_64/decompile
+    ln -s ../lib/ghidra_12.2_NIX/support/analyzeHeadless $out/bin/analyzeHeadless
+  '';
+  fakeGhidraPrefixed = runCommand "fake-nixpkgs-ghidra" { } ''
+    mkdir -p $out/bin
+    printf '#!${stdenv.shell}\nexit 0\n' > $out/bin/ghidra-analyzeHeadless
+    chmod +x $out/bin/ghidra-analyzeHeadless
+  '';
+  fakeForeignWrapper = runCommand "fake-foreign-analyzeHeadless" { } ''
+    mkdir -p $out/bin
+    printf '#!${stdenv.shell}\nexit 0\n' > $out/bin/analyzeHeadless
+    chmod +x $out/bin/analyzeHeadless
+  '';
+  fakeForeignTree = runCommand "fake-foreign-ghidra-tree" { } ''
+    mkdir -p $out/bin $out/lib/ghidra_12.2_PUBLIC/support \
+      $out/lib/ghidra_12.2_PUBLIC/Ghidra/Features/Decompiler/os/linux_x86_64
+    printf '#!${stdenv.shell}\nexit 0\n' > $out/lib/ghidra_12.2_PUBLIC/support/analyzeHeadless
+    chmod +x $out/lib/ghidra_12.2_PUBLIC/support/analyzeHeadless
+    echo "JAVA_HOME_OVERRIDE=${fakeJdk25}/lib/openjdk" \
+      > $out/lib/ghidra_12.2_PUBLIC/support/launch.properties
+    printf '#!${stdenv.shell}\nexit 0\n' \
+      > $out/lib/ghidra_12.2_PUBLIC/Ghidra/Features/Decompiler/os/linux_x86_64/decompile
+    chmod +x $out/lib/ghidra_12.2_PUBLIC/Ghidra/Features/Decompiler/os/linux_x86_64/decompile
+    ln -s ../lib/ghidra_12.2_PUBLIC/support/analyzeHeadless $out/bin/analyzeHeadless
+  '';
+  fakeForeignTreeBuildOsArm = runCommand "fake-foreign-ghidra-build-os-arm" { } ''
+    mkdir -p $out/bin $out/lib/ghidra_12.2_PUBLIC/support \
+      $out/lib/ghidra_12.2_PUBLIC/Ghidra/Features/Decompiler/os/linux_x86_64 \
+      $out/lib/ghidra_12.2_PUBLIC/Ghidra/Features/Decompiler/build/os/linux_arm_64
+    printf '#!${stdenv.shell}\nexit 0\n' > $out/lib/ghidra_12.2_PUBLIC/support/analyzeHeadless
+    chmod +x $out/lib/ghidra_12.2_PUBLIC/support/analyzeHeadless
+    echo "JAVA_HOME_OVERRIDE=${fakeJdk25}/lib/openjdk" \
+      > $out/lib/ghidra_12.2_PUBLIC/support/launch.properties
+    printf '#!${stdenv.shell}\nexit 0\n' \
+      > $out/lib/ghidra_12.2_PUBLIC/Ghidra/Features/Decompiler/os/linux_x86_64/decompile
+    printf '#!${stdenv.shell}\nexit 0\n' \
+      > $out/lib/ghidra_12.2_PUBLIC/Ghidra/Features/Decompiler/build/os/linux_arm_64/decompile
+    chmod +x \
+      $out/lib/ghidra_12.2_PUBLIC/Ghidra/Features/Decompiler/os/linux_x86_64/decompile \
+      $out/lib/ghidra_12.2_PUBLIC/Ghidra/Features/Decompiler/build/os/linux_arm_64/decompile
+    ln -s ../lib/ghidra_12.2_PUBLIC/support/analyzeHeadless $out/bin/analyzeHeadless
+  '';
+  fakeUnversionedTree = runCommand "fake-unversioned-ghidra-tree" { } ''
+    mkdir -p $out/lib/ghidra/support \
+      $out/lib/ghidra/Ghidra/Features/Decompiler/os/linux_x86_64
+    printf '#!${stdenv.shell}\nexit 0\n' > $out/lib/ghidra/support/analyzeHeadless
+    chmod +x $out/lib/ghidra/support/analyzeHeadless
+    printf 'application.version=12.2\napplication.java.min=25\n' \
+      > $out/lib/ghidra/Ghidra/application.properties
+    printf '#!${stdenv.shell}\nexit 0\n' \
+      > $out/lib/ghidra/Ghidra/Features/Decompiler/os/linux_x86_64/decompile
+    chmod +x $out/lib/ghidra/Ghidra/Features/Decompiler/os/linux_x86_64/decompile
+  '';
+  caDoctor = doctor.override { craftAnythingGhidra = fakeGhidraHelper; };
 in
 runCommand "doctor-scenarios" { } ''
   set -u
@@ -87,13 +223,14 @@ runCommand "doctor-scenarios" { } ''
   once() { [ "$(grep -cF -- "$1" $w/out)" = 1 ] || { echo "expected one line with: $1"; exit 1; }; }
   hasnt() { if grep -qF -- "$1" $w/out; then echo "unexpected: $1"; exit 1; fi; }
 
-  # A clean NixOS with artcraft-nix's PhotoCraft.
+  # A clean NixOS with artcraft-nix's PhotoCraft (no Craft Anything -> no Deep mode section).
   reset
   run clean 0
   has "ok: photocraft: artcraft-nix's"
   has "GL drivers in /run/opengl-driver"
   has "a desktop portal answers"
   has "no analytics block in /etc/hosts (off, as by default)"
+  hasnt "Craft Anything Deep mode (Ghidra)"
   has "No problems found."
   # With no argument too (nix run .#doctor passes none).
   cmd=
@@ -469,6 +606,125 @@ runCommand "doctor-scenarios" { } ''
   has "no analytics block in /etc/hosts"
   hasnt "www.google-analytics.com"
   hasnt "a proxy is configured"
+
+  # Craft Anything Deep mode (Ghidra) checks: only when craft-anything or
+  # craft-anything-cli is on PATH, emitted once.
+  (
+    doctor=${caDoctor}/bin/artcraft-nix
+
+    # GUI only, no Ghidra on PATH.
+    reset
+    path="$w/stubs:${fakeCraftAnythingGui}/bin"
+    run ca-gui-only-no-ghidra 0
+    once "Craft Anything Deep mode (Ghidra)"
+    has "note: no analyzeHeadless on PATH"
+    has "programs.artcraft.craftAnything.ghidra.enable = true"
+    has "craft-anything-cli --json engines-list"
+
+    # CLI only, no Ghidra on PATH.
+    reset
+    path="$w/stubs:${fakeCraftAnythingCli}/bin"
+    run ca-cli-only-no-ghidra 0
+    once "Craft Anything Deep mode (Ghidra)"
+    has "note: no analyzeHeadless on PATH"
+
+    # Both GUI and CLI, prefixed nixpkgs ghidra-analyzeHeadless only.
+    reset
+    path="$w/stubs:${fakeCraftAnythingBoth}/bin:${fakeGhidraPrefixed}/bin"
+    run ca-prefixed-only 0
+    once "Craft Anything Deep mode (Ghidra)"
+    has "note: ghidra-analyzeHeadless is on PATH"
+    has "Craft Anything looks for analyzeHeadless"
+
+    # Healthy artcraft-nix craft-anything-ghidra, reached through a symlink chain.
+    reset
+    mkdir -p $w/local/profile/bin
+    ln -s ${fakeGhidraHelper}/bin/analyzeHeadless $w/local/profile/bin/analyzeHeadless
+    path="$w/stubs:${fakeCraftAnythingBoth}/bin:$w/local/profile/bin"
+    run ca-ghidra-healthy-chain 0 ARTCRAFT_DOCTOR_ARCH=x86_64
+    once "Craft Anything Deep mode (Ghidra)"
+    has "ok: analyzeHeadless: artcraft-nix's (Ghidra 12.2, Java 25.0.5.1 via launch.properties, linux_x86_64 decompiler)"
+    has "configured or managed installs in Craft Anything still take precedence"
+    hasnt "another build than this doctor's"
+
+    # Healthy companion with another analyzeHeadless further down PATH: ok + note.
+    reset
+    path="$w/stubs:${fakeCraftAnythingBoth}/bin:${fakeGhidraHelper}/bin:${fakeForeignWrapper}/bin"
+    run ca-ghidra-extra-later 0 ARTCRAFT_DOCTOR_ARCH=x86_64
+    has "ok: analyzeHeadless: artcraft-nix's (Ghidra 12.2"
+    has "note: analyzeHeadless: another copy further down PATH, at ${fakeForeignWrapper}/bin/analyzeHeadless"
+
+    # Broken companion: Java 21 override for Ghidra 12.2 -> PROBLEM.
+    reset
+    path="$w/stubs:${fakeCraftAnythingBoth}/bin:${fakeGhidraHelperOldJava}/bin"
+    run ca-ghidra-old-java 1 ARTCRAFT_DOCTOR_ARCH=x86_64
+    has "PROBLEM: analyzeHeadless at ${fakeGhidraHelperOldJava}/bin/analyzeHeadless has an unusable Java override (Java 21.0.5"
+    has "needs Java 25+"
+
+    # Broken companion: missing JAVA_HOME_OVERRIDE -> PROBLEM.
+    reset
+    path="$w/stubs:${fakeCraftAnythingBoth}/bin:${fakeGhidraHelperNoOverride}/bin"
+    run ca-ghidra-no-override 1 ARTCRAFT_DOCTOR_ARCH=x86_64
+    has "PROBLEM: analyzeHeadless at ${fakeGhidraHelperNoOverride}/bin/analyzeHeadless is missing JAVA_HOME_OVERRIDE"
+
+    # Broken companion: missing ARM native decompiler on aarch64 -> PROBLEM.
+    reset
+    path="$w/stubs:${fakeCraftAnythingBoth}/bin:${fakeGhidraHelperNoArm}/bin"
+    run ca-ghidra-missing-arm-decompiler 1 ARTCRAFT_DOCTOR_ARCH=aarch64
+    has "PROBLEM: analyzeHeadless at ${fakeGhidraHelperNoArm}/bin/analyzeHeadless is missing the linux_arm_64 native decompiler"
+
+    # Foreign analyzeHeadless shadowing artcraft-nix's -> PROBLEM.
+    reset
+    path="$w/stubs:${fakeCraftAnythingBoth}/bin:${fakeForeignWrapper}/bin:${fakeGhidraHelper}/bin"
+    run ca-ghidra-shadowed 1 ARTCRAFT_DOCTOR_ARCH=x86_64
+    has "PROBLEM: analyzeHeadless at ${fakeForeignWrapper}/bin/analyzeHeadless hides artcraft-nix's at ${fakeGhidraHelper}/bin/analyzeHeadless"
+
+    # Foreign wrapper alone, with or without ambient Java 25 -> note (exit 0, never ok without a Ghidra tree).
+    reset
+    path="$w/stubs:${fakeCraftAnythingBoth}/bin:${fakeForeignWrapper}/bin"
+    run ca-foreign-wrapper-only 0 ARTCRAFT_DOCTOR_ARCH=x86_64
+    has "note: analyzeHeadless at ${fakeForeignWrapper}/bin/analyzeHeadless (not artcraft-nix's); could not inspect a Ghidra installation tree or private Java"
+    hasnt "ok: analyzeHeadless"
+    run ca-foreign-wrapper-with-jdk25 0 ARTCRAFT_DOCTOR_ARCH=x86_64 JAVA_HOME=${fakeJdk25}/lib/openjdk
+    has "note: analyzeHeadless at ${fakeForeignWrapper}/bin/analyzeHeadless (not artcraft-nix's); could not inspect a Ghidra installation tree or private Java"
+    hasnt "ok: analyzeHeadless"
+
+    # Unversioned Ghidra tree (like nixpkgs' lib/ghidra/support on PATH):
+    # reads application.java.min=25 from application.properties, so JDK 21 and JRE-only are notes, JDK 25 is ok.
+    reset
+    path="$w/stubs:${fakeCraftAnythingBoth}/bin:${fakeUnversionedTree}/lib/ghidra/support"
+    run ca-unversioned-tree-jdk21 0 ARTCRAFT_DOCTOR_ARCH=x86_64 JAVA_HOME=${fakeJdk21}/lib/openjdk
+    has "note: analyzeHeadless at ${fakeUnversionedTree}/lib/ghidra/support/analyzeHeadless (not artcraft-nix's, Ghidra 12.2); ambient Java check (Java 21.0.5"
+    has "needs Java 25+"
+    hasnt "ok: analyzeHeadless"
+    run ca-unversioned-tree-jre25 0 ARTCRAFT_DOCTOR_ARCH=x86_64 JAVA_HOME=${fakeJre25}/lib/openjdk
+    has "note: analyzeHeadless at ${fakeUnversionedTree}/lib/ghidra/support/analyzeHeadless (not artcraft-nix's, Ghidra 12.2); ambient Java check (${fakeJre25}/lib/openjdk/bin/javac is missing or not executable"
+    hasnt "ok: analyzeHeadless"
+    run ca-unversioned-tree-jdk25 0 ARTCRAFT_DOCTOR_ARCH=x86_64 JAVA_HOME=${fakeJdk25}/lib/openjdk
+    has "ok: analyzeHeadless at ${fakeUnversionedTree}/lib/ghidra/support/analyzeHeadless (not artcraft-nix's; Ghidra 12.2, ambient Java 25.0.5.1, linux_x86_64 decompiler)"
+
+    # Foreign Ghidra tree with valid private Java on x86_64:
+    # without ambient bootstrap java -> note; with ambient java/JAVA_HOME -> ok.
+    reset
+    path="$w/stubs:${fakeCraftAnythingBoth}/bin:${fakeForeignTree}/bin"
+    run ca-foreign-tree-override-no-ambient 0 ARTCRAFT_DOCTOR_ARCH=x86_64
+    has "note: analyzeHeadless at ${fakeForeignTree}/bin/analyzeHeadless (not artcraft-nix's; Ghidra 12.2, Java 25.0.5.1 via launch.properties, linux_x86_64 decompiler); no ambient java/JAVA_HOME found for stock launch.sh bootstrap"
+    hasnt "ok: analyzeHeadless"
+    run ca-foreign-tree-ok 0 ARTCRAFT_DOCTOR_ARCH=x86_64 JAVA_HOME=${fakeJdk25}/lib/openjdk
+    has "ok: analyzeHeadless at ${fakeForeignTree}/bin/analyzeHeadless (not artcraft-nix's; Ghidra 12.2, Java 25.0.5.1 via launch.properties, linux_x86_64 decompiler)"
+
+    # Foreign Ghidra tree with shipped x86_64 in os/ and locally built ARM64 in build/os/ -> ok on aarch64.
+    reset
+    path="$w/stubs:${fakeCraftAnythingBoth}/bin:${fakeForeignTreeBuildOsArm}/bin"
+    run ca-foreign-tree-build-os-arm 0 ARTCRAFT_DOCTOR_ARCH=aarch64 JAVA_HOME=${fakeJdk25}/lib/openjdk
+    has "ok: analyzeHeadless at ${fakeForeignTreeBuildOsArm}/bin/analyzeHeadless (not artcraft-nix's; Ghidra 12.2, Java 25.0.5.1 via launch.properties, linux_arm_64 decompiler)"
+
+    # Foreign Ghidra tree missing ARM decompiler on aarch64 -> note (exit 0, not PROBLEM).
+    reset
+    path="$w/stubs:${fakeCraftAnythingBoth}/bin:${fakeForeignTree}/bin"
+    run ca-foreign-tree-missing-arm 0 ARTCRAFT_DOCTOR_ARCH=aarch64
+    has "note: analyzeHeadless at ${fakeForeignTree}/bin/analyzeHeadless (not artcraft-nix's; Ghidra 12.2, Java 25.0.5.1 via launch.properties) is missing the linux_arm_64 native decompiler"
+  )
 
   touch $out
 ''

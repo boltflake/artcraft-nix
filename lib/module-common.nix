@@ -21,13 +21,19 @@ let
       throw "programs.artcraft: artcraft-nix supports Linux only (x86_64 and aarch64), not ${system}";
 
   # What enable installs: every desktop app and Studio, or `apps`, less
-  # `excludeApps`.
+  # `excludeApps`, plus the optional Ghidra helper when Craft Anything itself
+  # is installed.
   chosen = builtins.filter (n: !builtins.elem n cfg.excludeApps) (
     if cfg.apps == null then names.desktop else cfg.apps
   );
   isUnavailable = n: !(ours ? ${n}) || (ours.${n}.meta.unavailable or false);
   unavailable = builtins.filter isUnavailable chosen;
-  installed = map (n: ours.${n}) (builtins.filter (n: !isUnavailable n) chosen);
+  craftAnythingChosen = builtins.elem "craft-anything" chosen;
+  craftAnythingInstalled = craftAnythingChosen && !isUnavailable "craft-anything";
+  installGhidra = cfg.craftAnything.ghidra.enable && craftAnythingInstalled;
+  installed =
+    map (n: ours.${n}) (builtins.filter (n: !isUnavailable n) chosen)
+    ++ lib.optional installGhidra ours.craft-anything-ghidra;
 
   unavailableWarnings = map (
     n:
@@ -40,6 +46,13 @@ let
         "it isn't in the ${cfg.nixpkgs} set yet"
     }."
   ) unavailable;
+
+  ghidraWarnings =
+    lib.optional (cfg.craftAnything.ghidra.enable && !craftAnythingChosen)
+      "programs.artcraft.craftAnything.ghidra: not installed because craft-anything isn't in the selected apps."
+    ++ lib.optional (
+      cfg.craftAnything.ghidra.enable && craftAnythingChosen && !craftAnythingInstalled
+    ) "programs.artcraft.craftAnything.ghidra: not installed because craft-anything isn't available.";
 
   # programs.artcraft.fonts: the selection (pkgs/fonts, from the user's own
   # nixpkgs whatever `nixpkgs` says: fonts load no libraries).
@@ -171,6 +184,17 @@ let
 
         folder = folderOption;
       };
+
+      craftAnything = {
+        ghidra = {
+          enable = lib.mkEnableOption ''
+            nixpkgs' Ghidra (with OpenJDK 25) on `PATH` as `analyzeHeadless` for
+            Craft Anything's Deep mode. Takes effect only when `craft-anything`
+            is selected and available; leaves `craft-anything` itself unchanged
+            and does not put `java` or `ghidra` on `PATH`
+          '';
+        };
+      };
     };
 in
 {
@@ -181,6 +205,7 @@ in
     isUnavailable
     installed
     unavailableWarnings
+    ghidraWarnings
     fontSet
     droppedUnfreeWarnings
     folderOf
