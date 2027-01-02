@@ -1,11 +1,13 @@
 # Weekly: is the project's own CI tooling still the newest? What no update
 # covers (scripts/ci/tooling.ts): GitHub's Ubuntu runner images, Node's LTS
-# line, and when the actionlint workaround can go. Each finding is an issue
-# that closes once the check finds it current. An item it can't decide is
-# named in the summary, writes nothing, and fails the run (after the
-# issues), so a check that stops working shows. The flake's input moves with
-# the update runs, the pinned actions with Dependabot. Only once updates are
-# on (UPDATES), like the other scheduled workflows.
+# line, when the actionlint workaround can go, unlisted storytold packages in
+# pinned nixpkgs (nixpkgs-overlay), and newly published storytold apps
+# (upstream-apps). Each finding is an issue that closes once the check finds
+# it current. An item it can't decide is named in the summary, writes nothing,
+# and fails the run (after the issues), so a check that stops working shows.
+# The flake's input moves with the update runs, the pinned actions with
+# Dependabot. Only once updates are on (UPDATES), like the other scheduled
+# workflows.
 name: tooling
 on:
   schedule:
@@ -51,13 +53,47 @@ jobs:
           elif [ $code = 1 ] && [ "$labels" -gt 0 ] && [ "$others" = 0 ]; then echo unknown
           else cat "$out" >&2; echo error
           fi > "$RUNNER_TEMP/probe.txt"
+      # The pinned nixpkgs (already in the store from setup) against
+      # lib/overlay.nix: any storytold package not yet in sameAsNixpkgs.
+      - name: Does pinned nixpkgs have unlisted storytold packages?
+        run: |
+          err="$RUNNER_TEMP/overlay.err"
+          # shellcheck disable=SC2016
+          if ! nix eval --json --offline --impure --expr '
+            let
+              lock = builtins.fromJSON (builtins.readFile ./flake.lock);
+              src = builtins.fetchTree lock.nodes.nixpkgs.locked;
+              pkgs = import src { system = builtins.currentSystem; overlays = []; };
+              names = import ./lib/packages.nix;
+              rules = import ./lib/overlay.nix;
+              unlisted = builtins.filter (n: !(builtins.elem n rules.sameAsNixpkgs)) rules.candidates;
+              isStorytold = n:
+                if !(pkgs ? ${n}) then
+                  false
+                else
+                  let
+                    res = builtins.tryEval (pkgs.${n}.meta.homepage or "");
+                    hp = if res.success && builtins.isString res.value then res.value else "";
+                    base = "https://github.com/storytold/${names.repoOf.${n}}";
+                  in
+                  hp == base
+                  || pkgs.lib.hasPrefix "${base}/" hp
+                  || pkgs.lib.hasPrefix "${base}#" hp
+                  || pkgs.lib.hasPrefix "${base}?" hp;
+            in
+            builtins.filter isStorytold unlisted
+          ' > "$RUNNER_TEMP/overlay.json" 2> "$err"; then
+            cat "$err" >&2
+            jq -Rs '{ error: . }' < "$err" > "$RUNNER_TEMP/overlay.json"
+          fi
       - name: Check the tooling and write issues
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           obs="$RUNNER_TEMP/observations-tooling.json"
-          node scripts/ci/tooling.ts "$RUNNER_TEMP/probe.txt" > "$obs"
+          node scripts/ci/tooling.ts --actionlint-probe "$RUNNER_TEMP/probe.txt" --overlay-probe "$RUNNER_TEMP/overlay.json" > "$obs"
           # As escaped text: the details quote upstream.
           { echo '<pre>'
             jq -r '.observations[] | "\(.kind) \(.repo // .package // "") \(.version // "") \(.detail)" | @html' "$obs"

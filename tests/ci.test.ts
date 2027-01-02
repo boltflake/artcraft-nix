@@ -2170,3 +2170,34 @@ test("workflows: update.yml uses stable-half1/stable-half2 within concurrency ca
   );
   assert.deepEqual(runIssuesFallback({ STUDIO_EXPECTED: "true", STUDIO_RESULT: "success", STUDIO_OBS: "12345" }), [], "uploaded artifact writes no fallback");
 });
+
+test("workflows: tooling.yml probes nixpkgs overlay offline, passes GITHUB_TOKEN and probe flags, and fails on unknown items", () => {
+  const wf = new Map(workflows()).get("tooling.yml");
+  assert.deepEqual(wf.permissions, { contents: "read" });
+  const job = wf.jobs.check;
+  assert.deepEqual(job.permissions, { contents: "read", issues: "write" });
+  const steps: any[] = job.steps;
+  const overlayStep = steps.find((s) => s.name === "Does pinned nixpkgs have unlisted storytold packages?");
+  assert.ok(overlayStep, "overlay probe step exists");
+  assert.match(overlayStep.run, /nix eval --json --offline --impure/);
+  assert.match(overlayStep.run, /builtins\.fetchTree lock\.nodes\.nixpkgs\.locked/);
+  assert.match(overlayStep.run, /builtins\.tryEval/);
+  assert.match(overlayStep.run, /jq -Rs '\{ error: \. \}'/);
+  assert.match(overlayStep.run, /\$RUNNER_TEMP\/overlay\.json/);
+  // When nix eval fails, the step still exits 0 and writes valid {"error": ...} JSON.
+  const dir = mkdtempSync(join(tmpdir(), "tooling-wf-"));
+  try {
+    execFileSync("bash", ["-e", "-c", `nix() { echo "eval exploded" >&2; return 1; }\n${overlayStep.run}`], {
+      cwd: dir, timeout: 5000, stdio: "pipe", env: { PATH: process.env.PATH, RUNNER_TEMP: dir },
+    });
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, "overlay.json"), "utf8")), { error: "eval exploded\n" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const checkStep = steps.find((s) => s.name === "Check the tooling and write issues");
+  assert.ok(checkStep, "check step exists");
+  assert.equal(checkStep.env.GITHUB_TOKEN, "${{ github.token }}");
+  assert.equal(checkStep.env.GH_TOKEN, "${{ github.token }}");
+  assert.match(checkStep.run, /node scripts\/ci\/tooling\.ts --actionlint-probe "\$RUNNER_TEMP\/probe\.txt" --overlay-probe "\$RUNNER_TEMP\/overlay\.json"/);
+  assert.match(checkStep.run, /jq -e '\.unknown == \[\]' "\$obs"/);
+});
