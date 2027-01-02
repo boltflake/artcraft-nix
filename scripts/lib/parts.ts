@@ -6,10 +6,12 @@
 // tarball in `default`), and the flake-wide checks and the companions in
 // `flake`. The exact layout is to be set from the first runs' timings.
 //
-// NixOS stable (stable.ts) runs as one job per group (stable, stable-next)
-// in the update runs. Branch CI runs both groups in each of two halves
-// instead, split by repository: while the snapshot equals the pins, the two
-// groups' checks are the same derivations, which one runner builds once.
+// Both branch CI and the update runs' test and final jobs run NixOS stable
+// (stable.ts) in two halves, split by repository, each running both groups
+// (stable, stable-next): while the snapshot equals the pins (or only some
+// apps move), the two groups' checks share derivations, which one runner
+// builds once; merge-parts.ts combines the halves into whole-group results.
+// Narrowing keeps a single `--group=stable` leg for main and nixpkgs-stable.
 import { SOURCES } from "../../shared/sources.ts";
 import { currentPin, VERSIONS, type Pin } from "./util.ts";
 
@@ -87,9 +89,9 @@ export type StableHalf = (typeof STABLE_HALVES)[number];
 const SUITE_WIDE = "suite-wide";
 const STABLE_EXTRA = { artcraft: 47, [SUITE_WIDE]: 400 };
 
-/** The half of branch CI's NixOS-stable suites that runs a check (named
- * without its group's prefix): a repository's checks together, the
- * suite-wide ones together. Every check has one. */
+/** The half of NixOS-stable suites (branch CI and update runs' test/final)
+ * that runs a check (named without its group's prefix): a repository's
+ * checks together, the suite-wide ones together. Every check has one. */
 export function stableHalf(check: string, sources = SOURCES, pinsDir = VERSIONS): StableHalf {
   const halves = spread(
     [...sources.map((s) => s.repo), SUITE_WIDE],

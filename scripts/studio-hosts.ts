@@ -4,10 +4,12 @@
 // holds a release, and its result reaches the issues job even when extraction
 // fails.
 //
-//   node scripts/studio-hosts.ts TARBALL [SCOPE [VERSION]]
+//   node scripts/studio-hosts.ts TARBALL [SCOPE[,SCOPE...] [VERSION]]
 //
-// SCOPE is default (the default) or stable; VERSION, the pin's version, goes
-// into the observations (none when left out).
+// SCOPE is default (the default), stable, or a comma-separated list such as
+// default,stable (extracting index.html once and emitting observations for
+// each scope); VERSION, the pin's version, goes into the observations (none
+// when left out).
 //
 // How: Studio is a Tauri app, which embeds its web
 // assets Brotli-compressed in a table of (path, bytes) slices. In the PIE
@@ -94,8 +96,25 @@ export function compare(found: string[] | null, scope: string, list: { host: str
   ];
 }
 
+export function parseScopes(raw: string): string[] {
+  const scopes = raw.split(",").map((s) => s.trim());
+  if (scopes.some((s) => !s)) throw new Error(`invalid scope list: ${JSON.stringify(raw)}`);
+  return scopes;
+}
+
 if (import.meta.main) {
   const [tarball, scope = "default", version = null] = process.argv.slice(2);
+  if (!tarball) {
+    console.error("usage: studio-hosts.ts TARBALL [SCOPE[,SCOPE...] [VERSION]]");
+    process.exit(2);
+  }
+  let scopes: string[];
+  try {
+    scopes = parseScopes(scope);
+  } catch (e: any) {
+    console.error(e?.message ?? String(e));
+    process.exit(2);
+  }
   const list = JSON.parse(readFileSync(join(ROOT, "shared", "studio-hosts.json"), "utf8")).hosts;
   let found: string[] | null = null, error = "";
   try {
@@ -106,5 +125,5 @@ if (import.meta.main) {
   } catch (e: any) {
     error = String(e?.message ?? e).slice(0, 300);
   }
-  console.log(JSON.stringify({ observations: compare(found, scope, list, error, version) }, null, 2));
+  console.log(JSON.stringify({ observations: scopes.flatMap((s) => compare(found, s, list, error, version)) }, null, 2));
 }

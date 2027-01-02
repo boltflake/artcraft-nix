@@ -13,7 +13,7 @@ import { merge } from "../scripts/ci/merge-parts.ts";
 import { decide, load, outcome, plan, verdict } from "../scripts/ci/narrow.ts";
 import * as narrowMod from "../scripts/ci/narrow.ts";
 import { SCHEDULED } from "../scripts/ci/reconcile.ts";
-import { apply, heldReleases, incompleteReason, metaOf, packagesFor, precedence as precedenceOf } from "../scripts/ci/issues.ts";
+import { apply, hasStudioHostsIssue, heldReleases, incompleteReason, metaOf, packagesFor, precedence as precedenceOf } from "../scripts/ci/issues.ts";
 import { ALLOWED_ACTIONS } from "../scripts/ci/automerge.ts";
 import { hasMoved, MAX_ATTEMPTS, restart } from "../scripts/ci/moved.ts";
 import { assess } from "../scripts/ci/health.ts";
@@ -1188,7 +1188,7 @@ test("contract: held.ts's file, as candidate.ts, update.ts and health.ts read it
   const doc = readHeld(join(dir, "held.json"));
   assert.deepEqual(doc.holds, [{ repo: "photocraft", version: "0.24.0", fingerprint: "fp-hold" }]);
   assert.deepEqual(doc.waiting, [{ repo: "figcraft", version: "0.19.0" }]);
-  assert.deepEqual(readHeld(join(dir, "missing.json")), { holds: [], waiting: [], snapshotStuck: [] });
+  assert.deepEqual(readHeld(join(dir, "missing.json")), { holds: [], waiting: [], snapshotStuck: [], studioHostsOpen: false });
   // candidate.ts make with that very file (the resolve job's order).
   const { make } = await import("../scripts/ci/candidate.ts");
   const { dir: repo } = candidateRepo();
@@ -1648,5 +1648,525 @@ test("workflows: a run whose main moved skips narrowing and starts again; landin
   }).trim().split(/\s+/);
   assert.deepEqual(args.slice(0, 3), ["workflow", "run", "update.yml"]);
   assert.ok(args.includes("--ref") && args[args.indexOf("--ref") + 1] === "main");
+  assert.ok(args.includes("-f") && args[args.indexOf("-f") + 1] === "studio_hosts=true");
   assert.deepEqual([landed.on.push, condition(landed.jobs.dispatch), landed.jobs.dispatch.permissions], [{ branches: ["main"] }, "vars.UPDATES=='true'", { actions: "write" }]);
+});
+
+test("merge-parts: NixOS-stable halves merge into whole-group files, validate identity/shape/trees/defaults, and leave narrow files untouched", () => {
+  const dir = mkdtempSync(join(tmpdir(), "merge-stable-"));
+  const write = (name: string, obj: object) => writeFileSync(join(dir, name), JSON.stringify(obj));
+  const read = (name: string) => JSON.parse(readFileSync(join(dir, name), "utf8"));
+
+  // Unsplit narrow files must stay untouched.
+  const mainNarrow = { set: "main", system: "x86_64-linux", group: "stable", tree: "TM", complete: true, failed: ["stable-a"] };
+  const pinNarrow = { set: "nixpkgs-stable", system: "aarch64-linux", group: "stable", tree: "TP", complete: true, failed: [] };
+  write("stable-main-x86_64-linux-stable.json", mainNarrow);
+  write("stable-nixpkgs-stable-aarch64-linux-stable.json", pinNarrow);
+
+  // Complete + equivalent + equivalenceDefaults (half2 checks defaults).
+  for (const system of SYSTEMS) {
+    write(`stable-candidate-${system}-stable-half1.json`, { set: "candidate", system, group: "stable", half: "half1", tree: "T1", complete: true, failed: ["stable-z"] });
+    write(`stable-candidate-${system}-stable-half2.json`, { set: "candidate", system, group: "stable", half: "half2", tree: "T1", complete: true, failed: ["stable-a", "stable-z"] });
+    write(`stable-candidate-${system}-next-half1.json`, { set: "candidate", system, group: "next", half: "half1", tree: "T1", complete: true, failed: [], equivalent: true, equivalence: "half1 ok" });
+    write(`stable-candidate-${system}-next-half2.json`, { set: "candidate", system, group: "next", half: "half2", tree: "T1", complete: true, failed: [], equivalent: true, equivalence: "moving the snapshot changes no default check, and gives exactly the tested stable-next checks", equivalenceDefaults: true });
+  }
+  const written = merge(dir, () => {});
+  assert.ok(written.includes("stable-candidate-x86_64-linux-stable.json"));
+  assert.ok(written.includes("stable-candidate-x86_64-linux-next.json"));
+  assert.deepEqual(read("stable-main-x86_64-linux-stable.json"), mainNarrow, "narrow main file untouched");
+  assert.deepEqual(read("stable-nixpkgs-stable-aarch64-linux-stable.json"), pinNarrow, "narrow nixpkgs-stable file untouched");
+
+  const st = read("stable-candidate-x86_64-linux-stable.json");
+  assert.equal("half" in st, false);
+  assert.deepEqual([st.tree, st.complete, st.failed], ["T1", true, ["stable-a", "stable-z"]]);
+  const nx = read("stable-candidate-x86_64-linux-next.json");
+  assert.equal("half" in nx, false);
+  assert.deepEqual([nx.tree, nx.complete, nx.equivalent, nx.equivalenceUnknown], ["T1", true, true, undefined]);
+  assert.equal(moveOf(dir, "candidate", "T1").move, true);
+
+  // Missing half -> incomplete, tree "", equivalenceUnknown: true.
+  const missDir = mkdtempSync(join(tmpdir(), "merge-stable-miss-"));
+  writeFileSync(join(missDir, "stable-final-x86_64-linux-next-half1.json"), JSON.stringify({
+    set: "final", system: "x86_64-linux", group: "next", half: "half1", tree: "T", complete: true, failed: [], equivalent: true, equivalence: "ok", equivalenceDefaults: true,
+  }));
+  const missLogs: string[] = [];
+  merge(missDir, (l) => missLogs.push(l));
+  const miss = JSON.parse(readFileSync(join(missDir, "stable-final-x86_64-linux-next.json"), "utf8"));
+  assert.deepEqual([miss.complete, miss.tree, miss.equivalent, miss.equivalenceUnknown], [false, "", false, true]);
+  assert.ok(missLogs.some((l) => l.includes("half2")));
+
+  // Mislabeled set / system / group / half -> counted as missing.
+  for (const [field, value] of Object.entries({ set: "other", system: "aarch64-linux", group: "stable", half: "half1" })) {
+    const d = mkdtempSync(join(tmpdir(), "merge-stable-bad-"));
+    const good1 = { set: "final", system: "x86_64-linux", group: "next", half: "half1", tree: "T", complete: true, failed: [], equivalent: true, equivalence: "ok" };
+    const good2 = { set: "final", system: "x86_64-linux", group: "next", half: "half2", tree: "T", complete: true, failed: [], equivalent: true, equivalence: "ok", equivalenceDefaults: true };
+    writeFileSync(join(d, "stable-final-x86_64-linux-next-half1.json"), JSON.stringify(good1));
+    writeFileSync(join(d, "stable-final-x86_64-linux-next-half2.json"), JSON.stringify({ ...good2, [field]: value }));
+    const logs: string[] = [];
+    merge(d, (l) => logs.push(l));
+    const r = JSON.parse(readFileSync(join(d, "stable-final-x86_64-linux-next.json"), "utf8"));
+    assert.deepEqual([r.complete, r.tree, r.equivalent, r.equivalenceUnknown], [false, "", false, true], `mislabeled ${field}`);
+    assert.ok(logs.some((l) => l.includes(field)), `logged ${field}`);
+  }
+
+  // Malformed shape (complete not boolean, failed has non-string) -> counted as missing.
+  for (const badPatch of [{ complete: "yes" }, { failed: [123] }]) {
+    const d = mkdtempSync(join(tmpdir(), "merge-stable-shape-"));
+    writeFileSync(join(d, "stable-final-x86_64-linux-stable-half1.json"), JSON.stringify({ set: "final", system: "x86_64-linux", group: "stable", half: "half1", tree: "T", complete: true, failed: [] }));
+    writeFileSync(join(d, "stable-final-x86_64-linux-stable-half2.json"), JSON.stringify({ set: "final", system: "x86_64-linux", group: "stable", half: "half2", tree: "T", complete: true, failed: [], ...badPatch }));
+    merge(d, () => {});
+    const r = JSON.parse(readFileSync(join(d, "stable-final-x86_64-linux-stable.json"), "utf8"));
+    assert.deepEqual([r.complete, r.tree], [false, ""]);
+  }
+
+  // Mixed trees and empty trees -> incomplete, tree "", equivalenceUnknown: true.
+  for (const [t1, t2] of [["T1", "T2"], ["", ""], [undefined, undefined]] as const) {
+    const d = mkdtempSync(join(tmpdir(), "merge-stable-tree-"));
+    writeFileSync(join(d, "stable-final-x86_64-linux-next-half1.json"), JSON.stringify({ set: "final", system: "x86_64-linux", group: "next", half: "half1", ...(t1 !== undefined ? { tree: t1 } : {}), complete: true, failed: [], equivalent: true, equivalence: "ok" }));
+    writeFileSync(join(d, "stable-final-x86_64-linux-next-half2.json"), JSON.stringify({ set: "final", system: "x86_64-linux", group: "next", half: "half2", ...(t2 !== undefined ? { tree: t2 } : {}), complete: true, failed: [], equivalent: true, equivalence: "ok", equivalenceDefaults: true }));
+    merge(d, () => {});
+    const r = JSON.parse(readFileSync(join(d, "stable-final-x86_64-linux-next.json"), "utf8"));
+    assert.deepEqual([r.complete, r.tree, r.equivalent, r.equivalenceUnknown], [false, "", false, true]);
+  }
+
+  // Missing equivalenceDefaults -> refused (unknown).
+  const noDef = mkdtempSync(join(tmpdir(), "merge-stable-nodef-"));
+  for (const system of SYSTEMS) {
+    for (const half of STABLE_HALVES) {
+      writeFileSync(join(noDef, `stable-final-${system}-stable-${half}.json`), JSON.stringify({ set: "final", system, group: "stable", half, tree: "T", complete: true, failed: [] }));
+      writeFileSync(join(noDef, `stable-final-${system}-next-${half}.json`), JSON.stringify({ set: "final", system, group: "next", half, tree: "T", complete: true, failed: [], equivalent: true, equivalence: "ok" }));
+    }
+  }
+  merge(noDef, () => {});
+  const noDefR = JSON.parse(readFileSync(join(noDef, "stable-final-x86_64-linux-next.json"), "utf8"));
+  assert.deepEqual([noDefR.equivalent, noDefR.equivalence, noDefR.equivalenceUnknown], [false, "default-check equivalence was not run", true]);
+  assert.deepEqual([moveOf(noDef, "final", "T").move, moveOf(noDef, "final", "T").decided], [false, false]);
+
+  // Definitive vs unknown equivalence failure (decided: true vs false).
+  const defDir = mkdtempSync(join(tmpdir(), "merge-stable-def-"));
+  const unkDir = mkdtempSync(join(tmpdir(), "merge-stable-unk-"));
+  for (const d of [defDir, unkDir]) {
+    for (const system of SYSTEMS) {
+      for (const half of STABLE_HALVES) {
+        writeFileSync(join(d, `stable-final-${system}-stable-${half}.json`), JSON.stringify({ set: "final", system, group: "stable", half, tree: "T", complete: true, failed: [] }));
+      }
+      writeFileSync(join(d, `stable-final-${system}-next-half1.json`), JSON.stringify({
+        set: "final", system, group: "next", half: "half1", tree: "T", complete: true, failed: [],
+        equivalent: false, equivalence: d === defDir ? "drv mismatch" : "eval failed", ...(d === unkDir ? { equivalenceUnknown: true } : {}),
+      }));
+      writeFileSync(join(d, `stable-final-${system}-next-half2.json`), JSON.stringify({
+        set: "final", system, group: "next", half: "half2", tree: "T", complete: true, failed: [],
+        equivalent: false, equivalence: "eval failed", equivalenceUnknown: true,
+      }));
+    }
+    merge(d, () => {});
+  }
+  const defMerged = JSON.parse(readFileSync(join(defDir, "stable-final-x86_64-linux-next.json"), "utf8"));
+  assert.deepEqual([defMerged.equivalent, defMerged.equivalence, defMerged.equivalenceUnknown], [false, "drv mismatch", undefined]);
+  assert.deepEqual([moveOf(defDir, "final", "T").move, moveOf(defDir, "final", "T").decided], [false, true], "definitive failure wins over unknown");
+  const unkMerged = JSON.parse(readFileSync(join(unkDir, "stable-final-x86_64-linux-next.json"), "utf8"));
+  assert.deepEqual([unkMerged.equivalent, unkMerged.equivalenceUnknown], [false, true]);
+  assert.deepEqual([moveOf(unkDir, "final", "T").move, moveOf(unkDir, "final", "T").decided], [false, false]);
+});
+
+test("equivalence and runGroups with --half: half1 skips checks, half2 checks defaults, name mismatches and unpaired -run caught, unevaluated fallback skips beside for stable-only", async () => {
+  const { dir, g } = candidateRepo();
+  mkdirSync(join(dir, "versions", "stable"));
+  for (const s of SOURCES) execFileSync("cp", [join(dir, "versions", `${s.repo}.json`), join(dir, "versions", "stable")]);
+  g("add", "-A");
+  const same = g("write-tree");
+  const photo = join(dir, "versions", "stable", "photocraft.json");
+  writeFileSync(photo, JSON.stringify({ ...JSON.parse(readFileSync(photo, "utf8")), version: "0.0.1" }));
+  g("add", "-A");
+  const behind = g("write-tree");
+
+  const c = (drv: string) => ({ out: `/o/${drv}`, drv: `/d/${drv}` });
+  const h1Check = ALL_CHECKS.find((n) => !n.endsWith("-run") && stableHalf(n) === "half1")!;
+  const h2Check = ALL_CHECKS.find((n) => !n.endsWith("-run") && stableHalf(n) === "half2")!;
+  assert.equal(stableHalf("module-eval"), "half1");
+
+  const baseNames = ["module-eval", h1Check, h2Check, "photocraft-smoke", "photocraft-smoke-run"];
+  const allNext = baseNames.map((n) => `stable-next-${n}`);
+  const movedAll = baseNames.map((n) => `stable-${n}`);
+  const nextFor = (half: "half1" | "half2") => Object.fromEntries(
+    inHalf("next", allNext, half).flatMap((n) => [n, `${n}-run`]).filter((n) => allNext.includes(n)).map((n) => [n, c(n.slice("stable-next-".length))]),
+  );
+  const stableMap = Object.fromEntries(movedAll.map((n) => [n, c(n.slice("stable-".length))]));
+
+  const old = process.cwd();
+  process.chdir(dir);
+  try {
+    // moved === tree sets defaultsChecked: true on both halves with zero evals.
+    for (const half of STABLE_HALVES) {
+      let evals = 0;
+      const eq = await equivalence(same, "/tested", "x86_64-linux", nextFor(half), { evaluate: async () => { evals++; return null; } }, { half, allNext });
+      assert.deepEqual([eq.equivalent, eq.defaultsChecked, evals], [true, true, 0], `same ${half}`);
+    }
+
+    const makeEval = (over: { movedAll?: string[] | null; before?: any; after?: any; stable?: any } = {}) => {
+      const asked: string[] = [];
+      const evaluate = async (src: string, attr: string, apply?: string) => {
+        if (attr === "checks.x86_64-linux") {
+          asked.push(src === "/tested" ? "before" : "after");
+          return src === "/tested" ? (over.before ?? { x: c("x") }) : (over.after ?? { x: c("x") });
+        }
+        if (apply === "builtins.attrNames") {
+          asked.push("movedAll");
+          return over.movedAll !== undefined ? over.movedAll : movedAll;
+        }
+        asked.push("movedMine");
+        if (over.stable !== undefined) return over.stable;
+        const wanted = [...(apply ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+        return Object.fromEntries(wanted.filter((n) => stableMap[n]).map((n) => [n, stableMap[n]]));
+      };
+      return { asked, evaluate };
+    };
+
+    // half1 skips checks.<system> and does not set defaultsChecked.
+    const e1 = makeEval();
+    const r1 = await equivalence(behind, "/tested", "x86_64-linux", nextFor("half1"), { evaluate: e1.evaluate }, { half: "half1", allNext });
+    assert.deepEqual([r1.equivalent, r1.defaultsChecked, e1.asked], [true, undefined, ["movedAll", "movedMine"]]);
+
+    // half2 checks checks.<system> and sets defaultsChecked: true.
+    const e2 = makeEval();
+    const r2 = await equivalence(behind, "/tested", "x86_64-linux", nextFor("half2"), { evaluate: e2.evaluate }, { half: "half2", allNext });
+    assert.deepEqual([r2.equivalent, r2.defaultsChecked, e2.asked], [true, true, ["before", "after", "movedAll", "movedMine"]]);
+
+    // Full attrNames mismatch in the OTHER half is caught by half1.
+    const otherMismatch = await equivalence(behind, "/tested", "x86_64-linux", nextFor("half1"),
+      { evaluate: makeEval({ movedAll: [...movedAll, `stable-${h2Check}-extra`] }).evaluate }, { half: "half1", allNext });
+    assert.deepEqual([otherMismatch.equivalent, otherMismatch.unknown], [false, undefined]);
+    assert.match(otherMismatch.why, new RegExp(`${h2Check}-extra`));
+
+    // Missing prefix in allNext or movedAll caught.
+    const badNextPrefix = await equivalence(behind, "/tested", "x86_64-linux", nextFor("half1"),
+      { evaluate: makeEval().evaluate }, { half: "half1", allNext: [...allNext, "oops-check"] });
+    assert.deepEqual([badNextPrefix.equivalent, badNextPrefix.unknown], [false, undefined]);
+    const badMovedPrefix = await equivalence(behind, "/tested", "x86_64-linux", nextFor("half1"),
+      { evaluate: makeEval({ movedAll: [...movedAll, "oops-check"] }).evaluate }, { half: "half1", allNext });
+    assert.deepEqual([badMovedPrefix.equivalent, badMovedPrefix.unknown], [false, undefined]);
+
+    // Unpaired -run in allNext caught.
+    const unpaired = await equivalence(behind, "/tested", "x86_64-linux", nextFor("half1"),
+      { evaluate: makeEval({ movedAll: [...movedAll, "stable-orphan-run"] }).evaluate },
+      { half: "half1", allNext: [...allNext, "stable-next-orphan-run"] });
+    assert.deepEqual([unpaired.equivalent, unpaired.unknown], [false, undefined]);
+    assert.match(unpaired.why, /unpaired -run/);
+
+    // Missing allNext returns unknown: true.
+    const noNames = await equivalence(behind, "/tested", "x86_64-linux", nextFor("half1"),
+      { evaluate: makeEval().evaluate }, { half: "half1" });
+    assert.deepEqual([noNames.equivalent, noNames.unknown], [false, true]);
+  } finally {
+    process.chdir(old);
+  }
+
+  // unevaluated() fallback with ["stable", "next"]: does not invoke beside for stable-only,
+  // and DOES invoke beside with (byGroup, all) for next when stable fails and next succeeds.
+  const suites: Record<string, Record<string, { out: string; drv: string }>> = {
+    stableChecks: Object.fromEntries(baseNames.map((n) => [`stable-${n}`, c(n)])),
+    stableNextChecks: Object.fromEntries(baseNames.map((n) => [`stable-next-${n}`, c(n)])),
+  };
+  const evalWithBroken = (broken: string) => async (_src: string, _attr: string, apply?: string) => {
+    const parts = [...apply!.matchAll(/(stable|next) = \((.*?)\) ci\.(\w+);/g)];
+    if (parts.some((p) => p[3] === broken)) return null;
+    return Object.fromEntries(parts.map(([, group, fn, attr]) => {
+      if (fn === "builtins.attrNames") return [group, Object.keys(suites[attr])];
+      const names = [...fn.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+      return [group, Object.fromEntries(names.filter((n) => suites[attr][n]).map((n) => [n, suites[attr][n]]))];
+    }));
+  };
+  const seenWhenNextBroken: string[] = [];
+  const rsNextBroken = await runGroups("/src", "candidate", "x86_64-linux", ["stable", "next"], null, "half1",
+    { evaluate: evalWithBroken("stableNextChecks"), build: async () => false, valid: () => true, forget: () => {} },
+    (byGroup) => { seenWhenNextBroken.push(Object.keys(byGroup).join(",")); });
+  assert.deepEqual(rsNextBroken.map((r) => [r.group, r.complete]), [["stable", true], ["next", false]]);
+  assert.deepEqual(seenWhenNextBroken, [], "beside not invoked for stable-only fallback");
+
+  const seenWhenStableBroken: { keys: string[]; allNext?: string[] }[] = [];
+  const rsStableBroken = await runGroups("/src", "candidate", "x86_64-linux", ["stable", "next"], null, "half1",
+    { evaluate: evalWithBroken("stableChecks"), build: async () => false, valid: () => true, forget: () => {} },
+    (byGroup, all) => { seenWhenStableBroken.push({ keys: Object.keys(byGroup), allNext: all?.next }); });
+  assert.deepEqual(rsStableBroken.map((r) => [r.group, r.complete]), [["stable", false], ["next", true]]);
+  assert.deepEqual(seenWhenStableBroken, [{ keys: ["next"], allNext }]);
+});
+
+test("contract: stable.ts halves -> merge-parts.ts -> narrow.ts (stableOutcome) and stable.ts (moveOf)", async () => {
+  const { dir, g } = candidateRepo();
+  mkdirSync(join(dir, "versions", "stable"));
+  for (const s of SOURCES) execFileSync("cp", [join(dir, "versions", `${s.repo}.json`), join(dir, "versions", "stable")]);
+  const photo = join(dir, "versions", "stable", "photocraft.json");
+  writeFileSync(photo, JSON.stringify({ ...JSON.parse(readFileSync(photo, "utf8")), version: "0.0.1" }));
+  g("add", "-A");
+  const tree = g("write-tree");
+
+  const outDir = mkdtempSync(join(tmpdir(), "stable-e2e-"));
+  const c = (drv: string) => ({ out: `/o/${drv}`, drv: `/d/${drv}` });
+  const checkNames = ALL_CHECKS.filter((n) => !n.endsWith("-run"));
+  const suites: Record<string, Record<string, { out: string; drv: string }>> = {
+    stableChecks: Object.fromEntries(checkNames.map((n) => [`stable-${n}`, c(`s-${n}`)])),
+    stableNextChecks: Object.fromEntries(checkNames.map((n) => [`stable-next-${n}`, c(`n-${n}`)])),
+  };
+  const movedStable = Object.fromEntries(checkNames.map((n) => [`stable-${n}`, c(`n-${n}`)]));
+
+  const old = process.cwd();
+  process.chdir(dir);
+  try {
+    for (const system of SYSTEMS) {
+      for (const half of STABLE_HALVES) {
+        let eqPromise: Promise<any> | null = null;
+        const evaluate = async (_src: string, attr: string, apply?: string) => {
+          if (attr === `checks.${system}`) return { aggregate: c("agg") };
+          if (attr === `legacyPackages.${system}.ci.stableChecks`) {
+            if (apply === "builtins.attrNames") return Object.keys(movedStable);
+            const names = [...(apply ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+            return Object.fromEntries(names.filter((n) => movedStable[n]).map((n) => [n, movedStable[n]]));
+          }
+          const parts = [...apply!.matchAll(/(stable|next) = \((.*?)\) ci\.(\w+);/g)];
+          return Object.fromEntries(parts.map(([, group, fn, a]) => {
+            if (fn === "builtins.attrNames") return [group, Object.keys(suites[a])];
+            const names = [...fn.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+            return [group, Object.fromEntries(names.filter((n) => suites[a][n]).map((n) => [n, suites[a][n]]))];
+          }));
+        };
+        const res = await runGroups("/tested", "candidate", system, ["stable", "next"], null, half,
+          { evaluate, build: async () => false, valid: () => true, forget: () => {} },
+          (byGroup, all) => {
+            if (!byGroup.next) return;
+            eqPromise = equivalence(tree, "/tested", system, byGroup.next, { evaluate }, { half, allNext: all?.next });
+            return eqPromise;
+          });
+        for (const r of res) {
+          const rec: any = { ...r, tree };
+          if (r.group === "next") {
+            const eq = await eqPromise!;
+            rec.equivalent = eq.equivalent;
+            rec.equivalence = eq.why;
+            if (eq.unknown) rec.equivalenceUnknown = true;
+            if (eq.defaultsChecked) rec.equivalenceDefaults = true;
+          }
+          writeFileSync(join(outDir, `stable-candidate-${system}-${r.group}-${half}.json`), JSON.stringify(rec));
+        }
+      }
+    }
+    merge(outDir, () => {});
+    assert.equal(narrowMod.stableOutcome(load(outDir), "candidate", null, new Map([["candidate", tree]])), "pass");
+    const mv = moveOf(outDir, "candidate", tree);
+    assert.deepEqual([mv.move, mv.stable, mv.decided], [true, "pass", true]);
+  } finally {
+    process.chdir(old);
+  }
+});
+
+test("held.ts and hasStudioHostsIssue: tracks open vs closed studio-hosts issues and rejects malformed studioHostsOpen", async () => {
+  const { writeHeld, readHeld } = await import("../scripts/ci/held.ts");
+  const gh = new Fake();
+  assert.equal(hasStudioHostsIssue(await gh.issues()), false);
+  await apply([{ kind: "studio-hosts", repo: "tracker.example", channel: "default", version: "0.41.1", detail: "new host" } as any], gh, at(0));
+  assert.equal(hasStudioHostsIssue(await gh.issues()), true);
+  const dir = mkdtempSync(join(tmpdir(), "held-studio-"));
+  const file = join(dir, "held.json");
+  await writeHeld(file, gh);
+  assert.equal(readHeld(file).studioHostsOpen, true);
+
+  // Closing the studio-hosts issue flips studioHostsOpen back to false.
+  await apply([{ kind: "studio-hosts-ok", repo: "tracker.example", channel: "default", version: "0.41.1", detail: "" } as any], gh, at(5));
+  assert.equal(hasStudioHostsIssue(await gh.issues()), false);
+  await writeHeld(file, gh);
+  assert.equal(readHeld(file).studioHostsOpen, false);
+
+  // Backward compatibility: older held.json omitting studioHostsOpen defaults to false.
+  writeFileSync(file, JSON.stringify({ holds: [], waiting: [], snapshotStuck: [] }));
+  assert.equal(readHeld(file).studioHostsOpen, false);
+
+  // Non-boolean studioHostsOpen is rejected.
+  for (const bad of ["true", 1, null, {}]) {
+    writeFileSync(file, JSON.stringify({ holds: [], waiting: [], snapshotStuck: [], studioHostsOpen: bad }));
+    assert.throws(() => readHeld(file), /isn't a held-releases file/, JSON.stringify(bad));
+  }
+});
+
+test("gate.ts and moved.ts forward studio_hosts only when STUDIO_HOSTS is true", async () => {
+  const { dispatchInputs } = await import("../scripts/ci/gate.ts");
+  assert.deepEqual(dispatchInputs({}), { attempt: "0", dry_run: "false" });
+  assert.deepEqual(dispatchInputs({ STUDIO_HOSTS: "false", ATTEMPT: "1", DRY_RUN: "true" }), { attempt: "1", dry_run: "true" });
+  assert.deepEqual(dispatchInputs({ STUDIO_HOSTS: "true", ATTEMPT: "1", DRY_RUN: "true" }), { attempt: "1", dry_run: "true", studio_hosts: "true" });
+
+  // End-to-end gate.ts CLI dry-run when workflow changed.
+  const { dir, g } = candidateRepo();
+  mkdirSync(join(dir, "scripts"), { recursive: true });
+  writeFileSync(join(dir, "scripts", "touch"), "x");
+  g("add", "scripts");
+  g("commit", "-q", "-m", "scripts");
+  const head = g("rev-parse", "HEAD");
+  const prev = g("rev-parse", "HEAD^");
+  const runGate = (studioHosts: string | undefined) => {
+    const tmp = mkdtempSync(join(tmpdir(), "gate-dry-"));
+    execFileSync(process.execPath, [join(import.meta.dirname, "../scripts/ci/gate.ts"), prev, head], {
+      cwd: dir, encoding: "utf8",
+      env: { PATH: process.env.PATH, DRY_RUN: "true", RUNNER_TEMP: tmp, ...(studioHosts !== undefined ? { STUDIO_HOSTS: studioHosts } : {}) },
+    });
+    return JSON.parse(readFileSync(join(tmp, "dry-run-gate.json"), "utf8"));
+  };
+  assert.deepEqual(runGate("true")[0].inputs, { attempt: "0", dry_run: "true", studio_hosts: "true" });
+  assert.deepEqual(runGate("false")[0].inputs, { attempt: "0", dry_run: "true" });
+  assert.deepEqual(runGate(undefined)[0].inputs, { attempt: "0", dry_run: "true" });
+
+  // moved.ts restart forwarding.
+  const gh = new Fake();
+  await restart(gh, { ATTEMPT: "0", STUDIO_HOSTS: "true" }, "moved");
+  await restart(gh, { ATTEMPT: "0", STUDIO_HOSTS: "false" }, "moved");
+  await restart(gh, { ATTEMPT: "0" }, "moved");
+  assert.deepEqual(gh.dispatches, [
+    ["update.yml", "main", { attempt: "1", studio_hosts: "true" }],
+    ["update.yml", "main", { attempt: "1" }],
+    ["update.yml", "main", { attempt: "1" }],
+  ]);
+});
+
+test("workflows: update.yml uses stable-half1/stable-half2 within concurrency cap, keeps narrow --group=stable, and gates/deduplicates studio-hosts", () => {
+  const update = new Map(workflows()).get("update.yml");
+  const { resolve, test: testJob, narrow, final: finalJob, issues } = update.jobs;
+  const studioJob = update.jobs["studio-hosts"];
+
+  // Matrices & concurrency cap (<= 20).
+  const expectedLegs = [...TEST_PARTS, "stable-half1", "stable-half2"];
+  assert.deepEqual(testJob.strategy.matrix.leg, expectedLegs);
+  assert.deepEqual(finalJob.strategy.matrix.leg, expectedLegs);
+  const testJobs = testJob.strategy.matrix.system.length * testJob.strategy.matrix.leg.length;
+  const finalJobs = finalJob.strategy.matrix.system.length * finalJob.strategy.matrix.leg.length;
+  assert.ok(testJobs + 1 <= 20 && finalJobs <= 20, `concurrency cap: test+studio=${testJobs + 1}, final=${finalJobs}`);
+
+  for (const job of [testJob, finalJob]) {
+    const defStep = job.steps.find((s: any) => s.run?.includes("scripts/ci/test.ts"));
+    const stStep = job.steps.find((s: any) => s.run?.includes("scripts/ci/stable.ts"));
+    assert.equal(condition(defStep), "matrix.leg!='stable-half1'&&matrix.leg!='stable-half2'");
+    assert.match(stStep.if, /matrix\.leg == 'stable-half1' \|\| matrix\.leg == 'stable-half2'/);
+    assert.equal(stStep.env.HALF, "${{ matrix.leg == 'stable-half1' && 'half1' || 'half2' }}");
+    assert.match(stStep.run, /--half="\$HALF"/);
+  }
+  const narrowStable = narrow.steps.find((s: any) => s.run?.includes("scripts/ci/stable.ts"));
+  assert.match(narrowStable.run, /--group=stable/);
+
+  // workflow_dispatch input, top-level env, resolve output, studio-hosts job gate, issues STUDIO_EXPECTED.
+  assert.deepEqual(update.on.workflow_dispatch.inputs.studio_hosts.type, "boolean");
+  assert.equal(update.on.workflow_dispatch.inputs.studio_hosts.default, false);
+  assert.equal(update.env.STUDIO_HOSTS, "${{ inputs.studio_hosts && 'true' || 'false' }}");
+  assert.equal(resolve.outputs["studio-hosts"], "${{ steps.candidate.outputs.studio-hosts }}");
+  assert.equal(condition(studioJob), "needs.resolve.outputs.current=='true'&&needs.resolve.outputs.studio-hosts=='true'");
+  const applyStep = issues.steps.find((s: any) => s.name === "Apply observations");
+  assert.equal(applyStep.env.STUDIO_EXPECTED, "${{ needs.resolve.outputs.studio-hosts }}");
+
+  // Exercise resolve's candidate step bash snippet for studio-hosts gating.
+  const candStep = resolve.steps.find((s: any) => s.id === "candidate");
+  const runCandidate = (opts: { inputs: string; studioHostsEnv?: string; studioHostsOpen?: boolean; stableDiffers?: boolean; hasStable?: boolean }) => {
+    const dir = mkdtempSync(join(tmpdir(), "resolve-gate-"));
+    mkdirSync(join(dir, "versions", "stable"), { recursive: true });
+    mkdirSync(join(dir, "tmp", "candidate"), { recursive: true });
+    writeFileSync(join(dir, "tmp", "candidate", "inputs.json"), JSON.stringify({ inputs: [] }));
+    writeFileSync(join(dir, "tmp", "held.json"), JSON.stringify({ holds: [], waiting: [], snapshotStuck: [], studioHostsOpen: opts.studioHostsOpen ?? false }));
+    writeFileSync(join(dir, "versions", "artcraft.json"), JSON.stringify({ version: "0.42.0" }));
+    if (opts.hasStable !== false) {
+      writeFileSync(join(dir, "versions", "stable", "artcraft.json"), JSON.stringify({ version: opts.stableDiffers ? "0.41.1" : "0.42.0" }));
+    } else {
+      rmSync(join(dir, "versions", "stable"), { recursive: true, force: true });
+    }
+    const mockNode = `node() { printf '%s\\n' "$MOCK_INPUTS"; }`;
+    execFileSync("bash", ["-e", "-c", `${mockNode}\n${candStep.run}`], {
+      cwd: dir, encoding: "utf8", timeout: 5000,
+      env: {
+        PATH: process.env.PATH, RUNNER_TEMP: join(dir, "tmp"), HELD_JSON: join(dir, "tmp", "held.json"),
+        GITHUB_OUTPUT: join(dir, "out"), GITHUB_STEP_SUMMARY: join(dir, "summary"),
+        STUDIO_HOSTS: opts.studioHostsEnv ?? "false", MOCK_INPUTS: opts.inputs,
+      },
+    });
+    const out = readFileSync(join(dir, "out"), "utf8");
+    return /^studio-hosts=(.+)$/m.exec(out)?.[1];
+  };
+  assert.equal(runCandidate({ inputs: "" }), "false", "quiet run skips");
+  assert.equal(runCandidate({ inputs: "", studioHostsEnv: "true" }), "true", "STUDIO_HOSTS=true runs");
+  assert.equal(runCandidate({ inputs: "", studioHostsOpen: true }), "true", "open studio-hosts issue runs");
+  assert.equal(runCandidate({ inputs: "artcraft" }), "true", "artcraft input runs");
+  assert.equal(runCandidate({ inputs: "gridcraft,stable-artcraft" }), "true", "stable-artcraft input runs");
+  assert.equal(runCandidate({ inputs: "stable-snapshot" }), "true", "stable-snapshot input runs");
+  assert.equal(runCandidate({ inputs: "gridcraft", stableDiffers: true }), "true", "non-empty inputs while snapshot differs runs");
+  assert.equal(runCandidate({ inputs: "", stableDiffers: true }), "false", "empty inputs while snapshot differs skips");
+  assert.equal(runCandidate({ inputs: "gridcraft", stableDiffers: false }), "false", "unrelated input with matching snapshot skips");
+  assert.equal(runCandidate({ inputs: "gridcraft", hasStable: false }), "false", "missing stable snapshot does not fail");
+
+  // Exercise studio-hosts deduplication step bash snippet.
+  const studioRun = studioJob.steps.find((s: any) => s.name === "Studio's third-party hosts").run;
+  const runStudio = (defPin: object, stPin: object | null, failNix = false) => {
+    const dir = mkdtempSync(join(tmpdir(), "studio-dedup-"));
+    mkdirSync(join(dir, "versions", "stable"), { recursive: true });
+    mkdirSync(join(dir, "tmp", "obs"), { recursive: true });
+    writeFileSync(join(dir, "versions", "artcraft.json"), JSON.stringify(defPin));
+    if (stPin) writeFileSync(join(dir, "versions", "stable", "artcraft.json"), JSON.stringify(stPin));
+    else rmSync(join(dir, "versions", "stable"), { recursive: true, force: true });
+    const mock = `
+      timeout() { shift; "$@"; }
+      nix() {
+        echo "nix:$*" >> calls
+        ${failNix ? "return 1" : 'echo "/nix/store/fake-studio"'}
+      }
+      node() {
+        echo "node:$*" >> calls
+        local scopes=$3 ver=$4
+        jq -n --arg s "$scopes" --arg v "$ver" '{observations: ($s | split(",") | map({kind: "studio-hosts-ok", repo: "(extraction)", channel: ., version: $v, detail: ""}))}'
+      }
+    `;
+    execFileSync("bash", ["-e", "-c", `${mock}\n${studioRun}`], {
+      cwd: dir, encoding: "utf8", timeout: 5000,
+      env: { PATH: process.env.PATH, RUNNER_TEMP: join(dir, "tmp") },
+    });
+    const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
+    const obsFiles = readdirSync(join(dir, "tmp", "obs")).sort();
+    const defObs = JSON.parse(readFileSync(join(dir, "tmp", "obs", "observations-studio-hosts-default.json"), "utf8"));
+    const stObs = JSON.parse(readFileSync(join(dir, "tmp", "obs", "observations-studio-hosts-stable.json"), "utf8"));
+    return { calls, obsFiles, defObs, stObs };
+  };
+  const basePin = { version: "0.41.1", packages: { "artcraft-studio": { "x86_64-linux": { url: "https://u/a", hash: "sha256-aaa" } } } };
+  const sameRes = runStudio(basePin, { ...basePin, released: { at: "other" } });
+  assert.equal(sameRes.calls.filter((c) => c.startsWith("nix:")).length, 1, "identical pins build once");
+  assert.equal(sameRes.calls.filter((c) => c.startsWith("node:")).length, 1, "identical pins extract once");
+  assert.match(sameRes.calls.find((c) => c.startsWith("node:"))!, /default,stable 0\.41\.1$/);
+  assert.deepEqual(sameRes.obsFiles, ["observations-studio-hosts-default.json", "observations-studio-hosts-stable.json"]);
+  assert.deepEqual(sameRes.defObs.observations.map((o: any) => o.channel), ["default"]);
+  assert.deepEqual(sameRes.stObs.observations.map((o: any) => o.channel), ["stable"]);
+
+  const errRes = runStudio(basePin, basePin, true);
+  assert.equal(errRes.calls.filter((c) => c.startsWith("nix:")).length, 1);
+  assert.deepEqual(errRes.defObs.observations.map((o: any) => [o.kind, o.repo, o.channel, o.version]), [["studio-hosts", "(extraction)", "default", "0.41.1"]]);
+  assert.deepEqual(errRes.stObs.observations.map((o: any) => [o.kind, o.repo, o.channel, o.version]), [["studio-hosts", "(extraction)", "stable", "0.41.1"]]);
+
+  const diffPin = { version: "0.42.0", packages: { "artcraft-studio": { "x86_64-linux": { url: "https://u/b", hash: "sha256-bbb" } } } };
+  const diffRes = runStudio(diffPin, basePin);
+  assert.equal(diffRes.calls.filter((c) => c.startsWith("nix:")).length, 2, "different pins build twice");
+  assert.deepEqual(diffRes.obsFiles, ["observations-studio-hosts-default.json", "observations-studio-hosts-stable.json"]);
+  assert.equal(diffRes.defObs.observations[0].version, "0.42.0");
+  assert.equal(diffRes.stObs.observations[0].version, "0.41.1");
+
+  const unavailPin = { ...basePin, unavailable: { packages: ["artcraft-studio"] } };
+  assert.equal(runStudio(unavailPin, basePin).calls.filter((c) => c.startsWith("nix:")).length, 2, "unavailable difference prevents dedup");
+
+  // Exercise issues job STUDIO_EXPECTED fallback handling.
+  const runIssuesFallback = (env: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), "issues-studio-"));
+    mkdirSync(join(dir, "obs"), { recursive: true });
+    mkdirSync(join(dir, "dry-run"), { recursive: true });
+    const mockNode = `node() { printf '%s\\n' "$@" > args; echo '{}'; }`;
+    execFileSync("bash", ["-e", "-c", `${mockNode}\n${applyStep.run}`], {
+      cwd: dir, encoding: "utf8", timeout: 5000,
+      env: { PATH: process.env.PATH, RUNNER_TEMP: dir, FAILED: "false", ...env },
+    });
+    return readdirSync(join(dir, "obs")).sort();
+  };
+  assert.deepEqual(runIssuesFallback({ STUDIO_EXPECTED: "false", STUDIO_RESULT: "skipped", STUDIO_OBS: "" }), [], "skipped on quiet run writes no fallback");
+  assert.deepEqual(runIssuesFallback({ STUDIO_EXPECTED: "", STUDIO_RESULT: "skipped", STUDIO_OBS: "" }), [], "resolve failed writes no fallback");
+  assert.deepEqual(
+    runIssuesFallback({ STUDIO_EXPECTED: "true", STUDIO_RESULT: "cancelled", STUDIO_OBS: "" }),
+    ["observations-studio-hosts-default.json", "observations-studio-hosts-stable.json"],
+    "killed studio-hosts writes fallback for both scopes",
+  );
+  assert.deepEqual(runIssuesFallback({ STUDIO_EXPECTED: "true", STUDIO_RESULT: "success", STUDIO_OBS: "12345" }), [], "uploaded artifact writes no fallback");
 });

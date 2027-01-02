@@ -144,7 +144,8 @@ required asset's ID and digest): a repaired upload is a new input.
 `update.yml`, as in t3code-nix: resolve (read upstream and `main` fresh, verify,
 write pins), test the candidate on both systems in parts
 (`scripts/lib/parts.ts`: three app parts by size, Studio, the flake-wide checks,
-`default-build`) and NixOS stable's two groups, then narrow if it failed (`main`
+`default-build`) and NixOS stable's two halves (each running both groups,
+merged by `merge-parts.ts`), then narrow if it failed (`main`
 alone in parts, each input alone, the final tree again), publish (fast-forward
 only; when `main` moves, during any stage, the run starts again on the new
 `main`, at most 3 runs in a row, and drops its verdicts on the old), reconcile
@@ -172,10 +173,16 @@ seconds, for the status page's speed figures.
 `publishedAt` to `main` moving, counting only runs with nothing ahead of
 them, without runner queue time. Branch CI and update runs record a job
 sampler (`scripts/ci/sample.sh`) for the timings. If the target is missed,
-testing only what changed is worth revisiting. Branch CI runs NixOS stable in
-two halves by repository, each with both groups (`stable.ts --half`), because
-the groups' checks are the same derivations whenever the snapshot equals the
-pins; the update runs keep a job per group, which publish reads.
+testing only what changed is worth revisiting. Branch CI and update runs' `test` and `final` stages run NixOS stable in two
+halves by repository, each with both groups (`stable.ts --half`), because the
+groups' checks share derivations whenever the snapshot matches (or nearly
+matches) the pins; `merge-parts.ts` merges the halves into whole-group results
+for narrowing and publish. Quiet update runs skip the `studio-hosts`
+diagnostic unless dispatched with `studio_hosts=true` (as `landed.yml` does),
+a `studio-hosts` issue is open, Studio or the snapshot moves, or a non-empty
+candidate runs while Studio's snapshot differs; when default and stable pin
+the same Studio archive, `studio-hosts` builds and extracts it once for both
+scopes.
 
 ## Making changes
 
