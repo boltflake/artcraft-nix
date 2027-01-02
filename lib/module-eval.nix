@@ -52,7 +52,7 @@ let
   # Exercise the flake's wiring too. Give the exported module this suite's
   # sets, so stable-next tests the proposed snapshot and the default suite
   # never fetches stable.
-  moduleFor =
+  modulesFor =
     ours':
     ((import ../flake.nix).outputs {
       nixpkgs = { inherit lib; };
@@ -60,13 +60,15 @@ let
         packages.${system} = if onStable then self.packages.${system} else ours';
         legacyPackages.${system}.stable = if onStable then ours' else { };
       };
-    }).nixosModules.default;
+    }).nixosModules;
+  moduleFor = ours': (modulesFor ours').default;
   eval = evalWith (moduleFor set);
   # The same configuration without the module (its options' values unset).
   evalPlain = cfg: evalWith { } cfg;
 
   setName = if onStable then "stable" else "unstable";
   stableOpt = lib.optionalAttrs onStable { programs.artcraft.nixpkgs = "stable"; };
+  serverStableOpt = lib.optionalAttrs onStable { services.figcraft-server.nixpkgs = "stable"; };
   ours = set;
   # Today's availability: a package whose files upstream deleted is never
   # installed, so the expectations leave it out.
@@ -158,6 +160,42 @@ let
     networking.hosts."::" = [ "ads.example" ];
     networking.hosts."127.0.0.2" = [ "mine.example" ];
   };
+
+  fakeServerPkg = pkgs.writeShellScriptBin "figcraft-server" "exit 0";
+  serverOn =
+    cfg:
+    eval (
+      lib.recursiveUpdate (
+        serverStableOpt
+        // lib.optionalAttrs (!available "figcraft-server") {
+          services.figcraft-server.package = fakeServerPkg;
+        }
+      ) cfg
+    );
+  serverWarnings =
+    config: builtins.filter (w: lib.hasPrefix "services.figcraft-server:" w) config.warnings;
+  failedAssertions = config: map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
+  serverToml =
+    config:
+    let
+      v = config.environment.etc."figcraft-server/server.toml".source.value;
+    in
+    if builtins.isString v then builtins.fromJSON v else v;
+  serverUnit = config: config.systemd.services.figcraft-server or null;
+  serverGoneCfg = evalWith (moduleFor marked) (
+    lib.recursiveUpdate serverStableOpt {
+      services.figcraft-server = {
+        enable = true;
+        openFirewall = true;
+        backup.enable = true;
+      };
+    }
+  );
+  serverMissingCfg = evalWith (moduleFor (removeAttrs ours [ "figcraft-server" ])) (
+    lib.recursiveUpdate serverStableOpt {
+      services.figcraft-server.enable = true;
+    }
+  );
 
   cases = {
     "defaults: every desktop app, Studio and the doctor (${setName})" =
@@ -488,6 +526,338 @@ let
         programs.artcraft.enable = true;
       }) == hostsOf (evalPlain { })
       && hostsOf (on userHosts) == hostsOf (evalPlain userHosts);
+
+    # services.figcraft-server
+    "figcraft-server: disabled adds no unit, config, firewall port, package or backup" =
+      let
+        c = eval {
+          services.figcraft-server = {
+            openFirewall = true;
+            backup.enable = true;
+          };
+        };
+      in
+      serverUnit c == null
+      && !(c.environment.etc ? "figcraft-server/server.toml")
+      && !(builtins.elem 47900 c.networking.firewall.allowedTCPPorts)
+      && !(c.systemd.services ? figcraft-backup)
+      && !(c.systemd.timers ? figcraft-backup)
+      && installedNames c == [ ]
+      && serverWarnings c == [ ];
+    "figcraft-server: defaults (hardened DynamicUser, loopback IP restriction, TOML config, no graphics or firewall)" =
+      let
+        c = serverOn { services.figcraft-server.enable = true; };
+        svc = (serverUnit c).serviceConfig;
+        toml = serverToml c;
+      in
+      failedAssertions c == [ ]
+      && serverWarnings c == [ ]
+      && !c.hardware.graphics.enable
+      && !(builtins.elem 47900 c.networking.firewall.allowedTCPPorts)
+      && svc.DynamicUser == true
+      && svc.StateDirectory == "figcraft-server"
+      && svc.StateDirectoryMode == "0700"
+      && svc.IPAddressAllow == "localhost"
+      && svc.IPAddressDeny == "any"
+      && svc.ProtectSystem == "strict"
+      && svc.NoNewPrivileges == true
+      && svc.MemoryDenyWriteExecute == true
+      && svc.UMask == "0077"
+      &&
+        toml == {
+          listen = "127.0.0.1:47900";
+          data = "/var/lib/figcraft-server";
+        }
+      && !(c.users.users ? figcraft-server)
+      && !(c.systemd.services ? figcraft-backup)
+      && builtins.elem c.services.figcraft-server.package.drvPath (
+        map (p: p.drvPath) c.environment.systemPackages
+      );
+    "figcraft-server: package comes from the ${setName} set (or warns cleanly if unavailable)" =
+      let
+        c = eval (lib.recursiveUpdate serverStableOpt { services.figcraft-server.enable = true; });
+      in
+      if available "figcraft-server" then
+        c.services.figcraft-server.package.drvPath == ours.figcraft-server.drvPath
+        && serverUnit c != null
+        && serverWarnings c == [ ]
+      else
+        serverUnit c == null && serverWarnings c != [ ];
+    "figcraft-server: package override works without touching the flake package set" =
+      let
+        c = eval {
+          services.figcraft-server = {
+            enable = true;
+            package = fakeServerPkg;
+          };
+        };
+      in
+      c.services.figcraft-server.package.drvPath == fakeServerPkg.drvPath
+      && lib.hasInfix (builtins.unsafeDiscardStringContext "${fakeServerPkg}/bin/figcraft-server") (
+        builtins.unsafeDiscardStringContext (serverUnit c).serviceConfig.ExecStart
+      )
+      && serverWarnings c == [ ];
+    "figcraft-server: IPv6 loopback brackets listen and keeps loopback IP restriction" =
+      let
+        c = serverOn {
+          services.figcraft-server = {
+            enable = true;
+            listenAddress = "::1";
+            port = 48000;
+          };
+        };
+        svc = (serverUnit c).serviceConfig;
+      in
+      failedAssertions c == [ ]
+      && (serverToml c).listen == "[::1]:48000"
+      && svc.IPAddressAllow == "localhost"
+      && svc.IPAddressDeny == "any";
+    "figcraft-server: non-loopback drops IPAddressAllow/Deny and openFirewall opens TCP port" =
+      let
+        c = serverOn {
+          services.figcraft-server = {
+            enable = true;
+            listenAddress = "0.0.0.0";
+            port = 47910;
+            openFirewall = true;
+            publicUrl = "wss://figcraft.example.com/";
+            settings = {
+              trusted_proxy = "127.0.0.1";
+              max_files = 500;
+            };
+            extraArgs = [
+              "--log"
+              "100% ok"
+            ];
+          };
+        };
+        svc = (serverUnit c).serviceConfig;
+        toml = serverToml c;
+      in
+      failedAssertions c == [ ]
+      && !(svc ? IPAddressAllow)
+      && !(svc ? IPAddressDeny)
+      && builtins.elem 47910 c.networking.firewall.allowedTCPPorts
+      &&
+        toml == {
+          listen = "0.0.0.0:47910";
+          data = "/var/lib/figcraft-server";
+          public_url = "wss://figcraft.example.com/";
+          trusted_proxy = "127.0.0.1";
+          max_files = 500;
+        }
+      && lib.hasInfix "100%% ok" svc.ExecStart;
+    "figcraft-server: custom dataDir under /var/lib uses DynamicUser; outside /var/lib uses static user and tmpfiles" =
+      let
+        underVarLib = serverOn {
+          services.figcraft-server = {
+            enable = true;
+            dataDir = "/var/lib/my-figcraft/";
+          };
+        };
+        outside = serverOn {
+          services.figcraft-server = {
+            enable = true;
+            dataDir = "/srv/figcraft";
+          };
+        };
+      in
+      failedAssertions underVarLib == [ ]
+      && (serverUnit underVarLib).serviceConfig.DynamicUser == true
+      && (serverUnit underVarLib).serviceConfig.StateDirectory == "my-figcraft"
+      && (serverToml underVarLib).data == "/var/lib/my-figcraft"
+      && failedAssertions outside == [ ]
+      && !((serverUnit outside).serviceConfig ? DynamicUser)
+      && (serverUnit outside).serviceConfig.User == "figcraft-server"
+      && (serverUnit outside).serviceConfig.Group == "figcraft-server"
+      && (serverUnit outside).serviceConfig.ReadWritePaths == [ "/srv/figcraft" ]
+      && outside.users.users.figcraft-server.isSystemUser
+      && outside.users.groups ? figcraft-server
+      && outside.systemd.tmpfiles.settings."10-figcraft-server"."/srv/figcraft".d.mode == "0700";
+    "figcraft-server: backup timer and service configured when enabled" =
+      let
+        c = serverOn {
+          services.figcraft-server = {
+            enable = true;
+            backup = {
+              enable = true;
+              directory = "/var/backups/custom-figcraft";
+              schedule = "daily";
+              randomizedDelaySec = "15min";
+              keepDays = 14;
+            };
+          };
+        };
+      in
+      failedAssertions c == [ ]
+      && c.systemd.services ? figcraft-backup
+      && c.systemd.timers ? figcraft-backup
+      && c.systemd.timers.figcraft-backup.timerConfig.OnCalendar == "daily"
+      && c.systemd.timers.figcraft-backup.timerConfig.RandomizedDelaySec == "15min"
+      && c.systemd.timers.figcraft-backup.timerConfig.Persistent == true
+      && lib.hasInfix "/var/backups/custom-figcraft" c.systemd.services.figcraft-backup.script
+      && lib.hasInfix "-mtime +14" c.systemd.services.figcraft-backup.script;
+    "figcraft-server: unavailable (real marker) and missing from set warn and leave service off" =
+      serverUnit serverGoneCfg == null
+      && !(serverGoneCfg.environment.etc ? "figcraft-server/server.toml")
+      && !(builtins.elem 47900 serverGoneCfg.networking.firewall.allowedTCPPorts)
+      && !(serverGoneCfg.systemd.services ? figcraft-backup)
+      && !(serverGoneCfg.systemd.timers ? figcraft-backup)
+      && builtins.any (lib.hasInfix "upstream deleted its release files") (serverWarnings serverGoneCfg)
+      && serverUnit serverMissingCfg == null
+      && builtins.any (lib.hasInfix "isn't in the ${setName} set yet") (serverWarnings serverMissingCfg);
+    "figcraft-server: standalone nixosModules.figcraft-server works and deduplicates with default" =
+      let
+        mods = modulesFor set;
+        standalone = evalWith mods.figcraft-server {
+          services.figcraft-server = {
+            enable = true;
+            package = fakeServerPkg;
+          };
+        };
+        both =
+          (import "${nixosPath}/nixos/lib/eval-config.nix" {
+            inherit system;
+            modules = [
+              mods.default
+              mods.figcraft-server
+              base
+              {
+                programs.artcraft.enable = true;
+                services.figcraft-server = {
+                  enable = true;
+                  package = fakeServerPkg;
+                };
+              }
+            ];
+          }).config;
+      in
+      serverUnit standalone != null
+      && serverUnit both != null
+      && both.programs.artcraft.enable
+      && failedAssertions both == [ ];
+    "figcraft-server: invalid settings and paths trigger assertions" =
+      let
+        hasErr = cfg: needle: builtins.any (lib.hasInfix needle) (failedAssertions (serverOn cfg));
+      in
+      hasErr {
+        services.figcraft-server = {
+          enable = true;
+          settings.listen = "0.0.0.0:1234";
+        };
+      } "settings.listen"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          settings.data = "/tmp/x";
+        };
+      } "settings.data"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          publicUrl = "wss://a.example/";
+          settings.public_url = "wss://b.example/";
+        };
+      } "settings.public_url"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          listenAddress = "127.0.0.1:47900";
+        };
+      } "without a port"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          listenAddress = "[::1]:47900";
+        };
+      } "without a port"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          dataDir = "figcraft-data";
+        };
+      } "dataDir"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          dataDir = "/";
+        };
+      } "dataDir"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          dataDir = "/var/lib";
+        };
+      } "dataDir"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          dataDir = "/var/lib/private";
+        };
+      } "dataDir"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          dataDir = "/var/lib/private/figcraft-server";
+        };
+      } "dataDir"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          dataDir = "/var/lib/figcraft server";
+        };
+      } "dataDir"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          dataDir = "/var/lib/figcraft:prod";
+        };
+      } "dataDir"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          dataDir = "/var/lib/figcraft-%H";
+        };
+      } "dataDir"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          dataDir = "/home/figcraft";
+        };
+      } "ProtectHome"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          dataDir = "/root/figcraft";
+        };
+      } "ProtectHome"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          backup = {
+            enable = true;
+            directory = "relative/path";
+          };
+        };
+      } "backup.directory"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          backup = {
+            enable = true;
+            directory = "/var/lib/figcraft-server/backups";
+          };
+        };
+      } "inside services.figcraft-server.dataDir"
+      && hasErr {
+        services.figcraft-server = {
+          enable = true;
+          backup = {
+            enable = true;
+            directory = "/var/lib/figcraft-server";
+          };
+        };
+      } "inside services.figcraft-server.dataDir";
   };
   failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) cases);
 in

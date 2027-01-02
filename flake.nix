@@ -142,10 +142,26 @@
       );
 
       nixosModules = rec {
-        artcraft = import ./nixos/module.nix {
+        figcraft-server = import ./nixos/figcraft-server.nix {
           inherit (self) packages;
-          # programs.artcraft.nixpkgs = "stable": only evaluated when chosen.
+          # services.figcraft-server.nixpkgs = "stable": only evaluated when chosen.
           stable = lib.mapAttrs (_: l: l.stable) self.legacyPackages;
+        };
+        artcraft = {
+          key = "artcraft-nix.nixosModules.artcraft";
+          imports = [
+            {
+              key = "artcraft-nix.nixosModules.programs-artcraft";
+              imports = [
+                (import ./nixos/module.nix {
+                  inherit (self) packages;
+                  # programs.artcraft.nixpkgs = "stable": only evaluated when chosen.
+                  stable = lib.mapAttrs (_: l: l.stable) self.legacyPackages;
+                })
+              ];
+            }
+            figcraft-server
+          ];
         };
         default = artcraft;
       };
@@ -228,6 +244,12 @@
           # The font folder, in a VM: WordCraft finds a font through it
           # (lib/vm-fonts.nix). KVM, like the resolver.
           vmTests.fonts = import ./lib/vm-fonts.nix {
+            inherit self;
+            pkgs = pkgsFor system;
+          };
+          # services.figcraft-server, in a VM: starts under systemd hardening,
+          # answers /healthz and backs up cleanly (lib/vm-figcraft-server.nix).
+          vmTests.figcraftServer = import ./lib/vm-figcraft-server.nix {
             inherit self;
             pkgs = pkgsFor system;
           };

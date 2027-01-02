@@ -12,7 +12,7 @@
 #      share/licenses/figcraft-server/. Its deployment files for other
 #      systems (install.sh, figcraft-server.service, figcraft-backup.service,
 #      figcraft-backup.timer, Caddyfile, nginx.conf) and server.md are left
-#      out; there is no NixOS service for it yet.
+#      out; NixOS uses the `services.figcraft-server` module instead.
 #
 # It binds 127.0.0.1:47900 by default and keeps its data in ./figcraft-data
 # under the working directory unless given --data.
