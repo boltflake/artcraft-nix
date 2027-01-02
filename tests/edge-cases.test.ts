@@ -68,6 +68,18 @@ test("the pins check rejects a wrong repository URL, a stale hash or a missing s
   assert.match(problems({ ...pin, signature: undefined }, "photocraft.json").join("\n"), /bad signature/);
 });
 
+test("the pins check accepts positive integer asset size and rejects invalid sizes", () => {
+  const base = () => structuredClone(currentPin(source.repo)!);
+  const ok = base();
+  ok.packages.photocraft["x86_64-linux"].size = 258_000_000;
+  assert.deepEqual(problems(ok, "photocraft.json"), []);
+  for (const bad of [0, -1, 1.5, "100"]) {
+    const pin = base();
+    (pin.packages.photocraft["x86_64-linux"] as any).size = bad;
+    assert.match(problems(pin, "photocraft.json").join("\n"), /x86_64-linux: bad size/, `size=${JSON.stringify(bad)}`);
+  }
+});
+
 test("a pinned download is gone only after a 404 from both the API and the download host", async (t) => {
   const url = "https://github.com/storytold/photocraft/releases/download/v1.0.0/file";
   let api = 404, host = 200;

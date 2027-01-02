@@ -30,6 +30,7 @@ export function problems(pin: any, file: string): string[] {
     const hex = /^sha256:([0-9a-f]{64})$/.exec(a.digest ?? "")?.[1];
     if (!hex || a.hash !== `sha256-${Buffer.from(hex, "hex").toString("base64")}`) out.push(`${file}: ${pkg} ${system}: hash and digest disagree`);
     if (!Number.isInteger(a.assetId)) out.push(`${file}: ${pkg} ${system}: no asset ID`);
+    if (a.size !== undefined && (!Number.isInteger(a.size) || a.size <= 0)) out.push(`${file}: ${pkg} ${system}: bad size`);
   }
   if (pin.unavailable) {
     const u = pin.unavailable;

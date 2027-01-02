@@ -11,29 +11,64 @@
 // instead, split by repository: while the snapshot equals the pins, the two
 // groups' checks are the same derivations, which one runner builds once.
 import { SOURCES } from "../../shared/sources.ts";
+import { currentPin, VERSIONS, type Pin } from "./util.ts";
 
 export const TEST_PARTS = ["apps1", "apps2", "apps3", "studio", "flake", "default-build"] as const;
 export type TestPart = (typeof TEST_PARTS)[number];
 const APP_PARTS: TestPart[] = ["apps1", "apps2", "apps3"];
 
-/** Each Craft App's x86_64 tarball, in MB (measured 2026-11-22); the
- * aarch64 ones are within a few percent. A new app weighs the median. */
+/** Fallback x86_64 tarball size for each Craft App, in MiB (measured
+ * 2027-01-02), used when a pin doesn't record `size`; the aarch64 ones are
+ * within a few percent. A new app weighs the median. */
 export const SIZE_MB: Record<string, number> = {
-  photocraft: 139, vectorcraft: 157, filmcraft: 112, lightcraft: 122, pdfcraft: 121, effectcraft: 81, anicraft: 19,
-  designcraft: 125, figcraft: 102, texturecraft: 43, materialcraft: 22, soundcraft: 21, wordcraft: 118, deckcraft: 104,
-  cadcraft: 75, gridcraft: 53, "craft-anything": 70,
+  photocraft: 246, vectorcraft: 245, filmcraft: 116, lightcraft: 166, pdfcraft: 155, effectcraft: 111, anicraft: 39,
+  designcraft: 176, figcraft: 138, texturecraft: 68, materialcraft: 85, soundcraft: 28, wordcraft: 170, deckcraft: 131,
+  cadcraft: 93, gridcraft: 61, "craft-anything": 74,
 };
+
+const MIB = 1048576;
+
+function pinSizeMb(repo: string, pinsDir: string, allPackages: boolean): number | undefined {
+  let pin: Pin | null;
+  try {
+    pin = currentPin(repo, pinsDir);
+  } catch {
+    return undefined;
+  }
+  const pkgs = pin?.packages;
+  if (!pkgs || typeof pkgs !== "object") return undefined;
+  const assets = allPackages
+    ? Object.values(pkgs).map((bySystem) => bySystem?.["x86_64-linux"])
+    : [pkgs[repo]?.["x86_64-linux"]];
+  if (assets.length === 0) return undefined;
+  let total = 0;
+  for (const a of assets) {
+    const size = a?.size;
+    if (typeof size !== "number" || !Number.isInteger(size) || size <= 0) return undefined;
+    total += size;
+  }
+  return Math.max(1, Math.round(total / MIB));
+}
 
 /** The app parts, filled greedily by size (largest first, into the lightest
  * part), so each downloads about the same. Deterministic. */
-export function appParts(apps = SOURCES.filter((s) => s.repo !== "artcraft").map((s) => s.repo)): Map<string, TestPart> {
-  return spread(apps, APP_PARTS);
+export function appParts(
+  apps = SOURCES.filter((s) => s.repo !== "artcraft").map((s) => s.repo),
+  pinsDir = VERSIONS,
+): Map<string, TestPart> {
+  return spread(apps, APP_PARTS, {}, (r) => pinSizeMb(r, pinsDir, false));
 }
 
-function spread<P extends string>(items: string[], parts: readonly P[], extra: Record<string, number> = {}): Map<string, P> {
+function spread<P extends string>(
+  items: string[],
+  parts: readonly P[],
+  extra: Record<string, number> = {},
+  override: (item: string) => number | undefined = () => undefined,
+): Map<string, P> {
   const known = Object.values(SIZE_MB).sort((a, b) => a - b);
   const median = known[Math.floor(known.length / 2)];
-  const weight = (a: string) => SIZE_MB[a] ?? extra[a] ?? median;
+  const weights = new Map(items.map((a) => [a, override(a) ?? SIZE_MB[a] ?? extra[a] ?? median]));
+  const weight = (a: string) => weights.get(a)!;
   const load = new Map(parts.map((p) => [p, 0]));
   const out = new Map<string, P>();
   for (const a of [...items].sort((x, y) => weight(y) - weight(x) || x.localeCompare(y))) {
@@ -50,13 +85,18 @@ export type StableHalf = (typeof STABLE_HALVES)[number];
  * beside theirs: Studio, and the suite-wide checks (the module's, evaluated
  * for each group, takes far longer to evaluate than all the apps'). */
 const SUITE_WIDE = "suite-wide";
-const STABLE_EXTRA = { artcraft: 49, [SUITE_WIDE]: 400 };
+const STABLE_EXTRA = { artcraft: 47, [SUITE_WIDE]: 400 };
 
 /** The half of branch CI's NixOS-stable suites that runs a check (named
  * without its group's prefix): a repository's checks together, the
  * suite-wide ones together. Every check has one. */
-export function stableHalf(check: string, sources = SOURCES): StableHalf {
-  const halves = spread([...sources.map((s) => s.repo), SUITE_WIDE], STABLE_HALVES, STABLE_EXTRA);
+export function stableHalf(check: string, sources = SOURCES, pinsDir = VERSIONS): StableHalf {
+  const halves = spread(
+    [...sources.map((s) => s.repo), SUITE_WIDE],
+    STABLE_HALVES,
+    STABLE_EXTRA,
+    (r) => (r === SUITE_WIDE ? undefined : pinSizeMb(r, pinsDir, true)),
+  );
   const p = packageOf(check, sources.flatMap((s) => Object.keys(s.packages)));
   const repo = p && sources.find((s) => Object.hasOwn(s.packages, p))!.repo;
   return halves.get(repo ?? SUITE_WIDE)!;

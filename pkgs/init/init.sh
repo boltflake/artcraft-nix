@@ -11,8 +11,8 @@
 #
 # The branch comes from, in order: --branch; the system's `nixos` channel
 # (`nix-channel --list`, as root); the running system's version
-# (`nixos-version`: a channel build of nixos-unstable is "26.11pre…", of a
-# release "26.05.…"). Otherwise it stops and asks for --branch.
+# (`nixos-version`: a channel build of nixos-unstable is "27.05pre…", of a
+# release "26.11.…"). Otherwise it stops and asks for --branch.
 # @template@ is the template's flake.nix (filled in by package.nix).
 # ARTCRAFT_INIT_ROOT (tests only) is prefixed to /etc/nixos and /proc,
 # ARTCRAFT_INIT_UID (tests only) stands for `id -u` and ARTCRAFT_INIT_ROOT_HOME
@@ -30,7 +30,7 @@ the ArtCraft apps, on the nixpkgs branch your system follows now. Never overwrit
 flake.nix. Run it as root: sudo nix run github:boltflake/artcraft-nix#init
 
   --dir DIR        where configuration.nix is (default /etc/nixos)
-  --branch BRANCH  the nixpkgs branch, e.g. nixos-26.05 or nixos-unstable
+  --branch BRANCH  the nixpkgs branch, e.g. nixos-26.11 or nixos-unstable
                    (default: the one your system follows now)
   --host NAME      the configuration's name (default: this host name)
   --dry-run        print the flake.nix instead of writing it
@@ -131,7 +131,7 @@ else
         source="the system's nixos channel ($url)"
       else
         example=${url##*/}
-        isBranch "$example" || example=nixos-26.05
+        isBranch "$example" || example=nixos-26.11
         die "your system's nixos channel is $url, which isn't one of NixOS's own branches. Pass the branch of github:NixOS/nixpkgs to use with --branch, e.g. --branch $example."
       fi
     else
@@ -162,7 +162,7 @@ else
       for x in "${tried[@]:1}"; do why+="; $x"; done
       why+=")"
     fi
-    die "can't tell which nixpkgs branch your system follows$why. Pass it with --branch, e.g. --branch nixos-26.05."
+    die "can't tell which nixpkgs branch your system follows$why. Pass it with --branch, e.g. --branch nixos-26.11."
   fi
 fi
 

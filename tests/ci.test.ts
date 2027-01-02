@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appParts, packageOf, STABLE_HALVES, stableHalf, testPart, TEST_PARTS } from "../scripts/lib/parts.ts";
@@ -44,6 +44,60 @@ test("parts: every app's checks together, Studio alone, default-build alone, fla
   for (const [, part] of parts) counts.set(part, (counts.get(part) ?? 0) + 1);
   assert.deepEqual([...counts.keys()].sort(), ["apps1", "apps2", "apps3"]);
   assert.deepEqual(appParts(), parts, "deterministic");
+});
+
+test("parts: appParts and stableHalf read x86_64 asset size from pinsDir and fall back to SIZE_MB", (t) => {
+  const empty = mkdtempSync(join(tmpdir(), "pins-empty-"));
+  const custom = mkdtempSync(join(tmpdir(), "pins-custom-"));
+  t.after(() => {
+    rmSync(empty, { recursive: true, force: true });
+    rmSync(custom, { recursive: true, force: true });
+  });
+  const mib = 1048576;
+  const subset = ["photocraft", "gridcraft", "anicraft", "soundcraft"];
+  const fallback = appParts(subset, empty);
+  assert.equal(fallback.get("photocraft"), "apps1");
+  assert.equal(fallback.get("gridcraft"), "apps2");
+  assert.equal(fallback.get("anicraft"), "apps3");
+  assert.equal(fallback.get("soundcraft"), "apps3");
+
+  // Dynamic pin sizes flip soundcraft (500 MiB) ahead of photocraft (10 MiB);
+  // gridcraft has an invalid size (0) and anicraft has no pin, so both fall back.
+  writeFileSync(join(custom, "soundcraft.json"), JSON.stringify({ packages: { soundcraft: { "x86_64-linux": { size: 500 * mib } } } }));
+  writeFileSync(join(custom, "photocraft.json"), JSON.stringify({ packages: { photocraft: { "x86_64-linux": { size: 10 * mib } } } }));
+  writeFileSync(join(custom, "gridcraft.json"), JSON.stringify({ packages: { gridcraft: { "x86_64-linux": { size: 0 } } } }));
+  const dynamic = appParts(subset, custom);
+  assert.equal(dynamic.get("soundcraft"), "apps1");
+  assert.equal(dynamic.get("gridcraft"), "apps2");
+  assert.equal(dynamic.get("anicraft"), "apps3");
+  assert.equal(dynamic.get("photocraft"), "apps3");
+
+  // stableHalf sums x86_64 sizes across a repo's packages (including artcraft-studio)
+  // and falls back when a pin or size is absent/invalid.
+  const miniSources = SOURCES.filter((s) => ["pdfcraft", "artcraft", "soundcraft"].includes(s.repo));
+  assert.equal(stableHalf("module-eval", miniSources, empty), "half1");
+  assert.equal(stableHalf("pdfcraft-version", miniSources, empty), "half2");
+  assert.equal(stableHalf("pdfcraft-cli-job", miniSources, empty), "half2");
+  assert.equal(stableHalf("artcraft-studio-version", miniSources, empty), "half2");
+  assert.equal(stableHalf("soundcraft-version", miniSources, empty), "half2");
+
+  writeFileSync(join(custom, "pdfcraft.json"), JSON.stringify({
+    packages: {
+      pdfcraft: { "x86_64-linux": { size: 300 * mib } },
+      "pdfcraft-cli": { "x86_64-linux": { size: 200 * mib } },
+    },
+  }));
+  writeFileSync(join(custom, "artcraft.json"), JSON.stringify({
+    packages: { "artcraft-studio": { "x86_64-linux": { size: 300 * mib } } },
+  }));
+  // Reset soundcraft to absent so it falls back to SIZE_MB (28).
+  rmSync(join(custom, "soundcraft.json"));
+  // Weights: pdfcraft 500 -> half1, suite-wide 400 -> half2, artcraft 300 -> half2, soundcraft 28 -> half1.
+  assert.equal(stableHalf("pdfcraft-version", miniSources, custom), "half1");
+  assert.equal(stableHalf("pdfcraft-cli-job", miniSources, custom), "half1");
+  assert.equal(stableHalf("module-eval", miniSources, custom), "half2");
+  assert.equal(stableHalf("artcraft-studio-version", miniSources, custom), "half2");
+  assert.equal(stableHalf("soundcraft-version", miniSources, custom), "half1");
 });
 
 test("scoping: an input alone runs its repository's checks, the flake-wide ones and any whose derivation differs; nix-format and nix-lint in branch CI only", () => {
