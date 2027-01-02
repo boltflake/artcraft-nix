@@ -536,7 +536,9 @@ Manager flake), then `home-manager switch`.
 ## What leaves your machine
 
 artcraft-nix adds nothing and, by default, takes nothing away. From an audit
-of the apps' code at their latest releases (2026-11-22):
+of the apps' code at their latest releases (2026-11-22), with the four
+follow-up checks settled against the pinned releases and Studio binaries on
+2027-01-02:
 
 - **The Craft Apps** use no telemetry or crash-report library. By default the
   only request they make on their own is the update check above: a `GET` to
@@ -545,9 +547,46 @@ of the apps' code at their latest releases (2026-11-22):
   AniCraft and Craft Anything their version. CADCraft checks only once its
   config folder exists; TextureCraft, EffectCraft and MaterialCraft skip it
   when started with `--control`. Font and model downloads happen only when
-  you ask. Craft Anything, until its first-run setup is done, also looks for
-  local AI servers (Ollama, LM Studio) on loopback, and any LAN servers
-  configured for OpenCode.
+  you ask. Even after you enable font downloads, the font store does not
+  refresh font indexes at start (`craft-font-store` has a daily
+  `update_indexes` helper, but neither `craft-font-manager` nor any packaged
+  Craft App calls it; indexes refresh only when you click **Update sources**,
+  click **Try Again** on a failed load, or add/edit a font source). One
+  shared-store exception: WordCraft (v0.22.0) shares that download setting
+  with its language packs, and once enabled fetches its pinned
+  `storytold/craft-i18n` language-pack `index.json` once at start if no
+  index for its current pin is cached yet (once cached, later starts make no
+  request).
+- **Craft Anything** (checked at v0.8.0, 2027-01-02):
+  - **Discovery scan:** runs at start until first-run setup is done (and on
+    later starts if no configured backend can build and no agent CLI is
+    saved), as well as on demand (opening **Settings → AI** or the
+    missing-builder prompt, clicking **Look again** / **Detect**, running
+    `craft-anything-cli ai detect`, or running `craft-anything-cli rebuild`
+    with no enabled backend). It checks AI API key environment variables,
+    probes local AI servers on loopback (Ollama, LM Studio and its
+    configured or nearby ports 1235–1239, llama.cpp, vLLM, Lemonade) and any
+    private/LAN servers configured in OpenCode, reads host aliases from
+    `~/.ssh/config` without running `ssh`, and searches `PATH` plus standard
+    user and system bin folders for 16 known agent CLIs. The agent CLI scan
+    is filesystem-only and executes nothing, with one exception: if more
+    than one distinct `opencode` binary is found, it runs
+    `<candidate> run --help` (checking for `--format` and `--standalone`,
+    within a 900 ms scan budget and cached by path, mtime and size) to
+    prefer OpenCode 2 over 1.x.
+  - **Managed engine installs:** never start automatically at start, when
+    opening a target, or when switching modes. Turning on Deep mode without
+    Ghidra only opens a dialog, and in the UI downloading Ghidra or Godot
+    waits for you to click **Download and use Ghidra** / **Download**;
+    pinned tools (`adb`, `jadx`, `apktool`, `rizin`, `vineflower`) have no
+    UI download button and are installed only via `engines_install` (CLI,
+    MCP or an AI session). Once you start an AI session or an unrestricted
+    MCP server, however, the `engines_install` tool (`Toolset::Setup`)
+    requires no separate consent prompt and can be called by the model or
+    MCP client (`craft-anything-cli mcp --restricted` blocks it). Ghidra
+    (with its Java) and the pinned tools are verified against hardcoded
+    SHA-256 pins before unpacking; Godot is verified against the SHA-512
+    list (`SHA512-SUMS.txt`) fetched over HTTPS from its GitHub release.
 - **ArtCraft Studio**, as shipped, even when nobody is signed in:
   - loads Google Analytics, Microsoft Clarity and Google Fonts in its window
     (see the next section to block the analytics);
@@ -559,7 +598,13 @@ of the apps' code at their latest releases (2026-11-22):
     seconds over Discord's local socket, so your Discord friends see it.
 
   Activity reports go to Storyteller only when you're signed in, and AI
-  providers are called only when you act.
+  providers are called only when you act. PostHog (`us.i.posthog.com`) is
+  bundled in Studio's frontend code, but is inert in the pinned `0.41.1`
+  Linux builds on both x86_64 and aarch64 (checked 2027-01-02): the Linux
+  release workflow does not set `VITE_POSTHOG_API_KEY`, the embedded
+  `/assets/index-CwDGerO3.js` passes `void 0` to `posthog.init(...)` with no
+  `phc_` token anywhere in the binary or assets, and `posthog-js` aborts
+  before making any request.
 - **Listening:** PhotoCraft and VectorCraft listen on `127.0.0.1` on a random
   port, behind a token, so a second launch can hand files to the running app.
   PdfCraft uses a Unix socket in `$XDG_RUNTIME_DIR/pdfcraft/`. The control
@@ -575,11 +620,6 @@ of the apps' code at their latest releases (2026-11-22):
   `~/.nix-profile/bin/craft-anything-cli` (or your profile's path).
   Graphical clients may not see your shell's `PATH`, so a bare name isn't
   enough.
-- **Not settled yet** (and said here until it is):
-  - whether Studio's PostHog is inert (its Linux build seems to set no key);
-  - whether the font store refreshes at start once enabled;
-  - what Craft Anything's first-run scan of agent CLIs runs;
-  - whether its managed engine installs ever start without you asking.
 
 ## Studio's analytics: `hostFileBlockAnalytics`
 
@@ -648,7 +688,7 @@ family go to DNS) or absent, and warns if a proxy is configured.
 | `api.storyteller.ai` | disclosed | Storyteller: the login check, model lists, image cost and job polling |
 | `fonts.googleapis.com`, `fonts.gstatic.com` | disclosed | Google Fonts |
 | `unpkg.com` | disclosed | detect-gpu's benchmark data |
-| `us.i.posthog.com` | disclosed | PostHog, likely inert (still to be settled) |
+| `us.i.posthog.com` | disclosed | PostHog, inert in 0.41.1 Linux builds (`VITE_POSTHOG_API_KEY` unset; `posthog.init(void 0, …)` aborts with no token, checked 2027-01-02) |
 
 **Without the module,** on NixOS (both lines are needed):
 
