@@ -138,7 +138,13 @@ export async function verifyRelease(source: Source, release: Release, deps: Veri
     if (entries.length !== 1) throw new Integrity(`${source.repo} ${release.tag}: ${MANIFEST} has ${entries.length || "no"} entries for ${name}`);
     const hex = hexOfDigest(a.digest!);
     if (entries[0] !== hex) throw new Integrity(`${source.repo} ${release.tag}: ${name}: ${MANIFEST} says ${entries[0]}, GitHub's digest says ${hex}`);
-    (packages[pkg] ??= {})[system as System] = { url: downloadUrl(source.repo, release.tag, name), hash: sri(hex), assetId: Number(a.id), digest: a.digest! };
+    (packages[pkg] ??= {})[system as System] = {
+      url: downloadUrl(source.repo, release.tag, name),
+      hash: sri(hex),
+      assetId: Number(a.id),
+      digest: a.digest!,
+      ...(Number.isInteger(a.size) && a.size > 0 ? { size: a.size } : {}),
+    };
   }
   const ref = (n: string) => ({ assetId: Number(byName.get(n)!.id), digest: byName.get(n)!.digest! });
   return { manifest: ref(MANIFEST), signature: ref(SIGNATURE), packages };

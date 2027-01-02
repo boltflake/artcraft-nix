@@ -330,11 +330,11 @@ environment.systemPackages = [ pkgs.photocraft pkgs.artcraft-nix.artcraft-studio
 hardware.graphics.enable = true;
 ```
 
-nixpkgs packages ten of the apps itself, from storytold's own repositories
-(PhotoCraft, VectorCraft, FilmCraft, LightCraft, PdfCraft, SoundCraft,
-WordCraft, DeckCraft, CADCraft, GridCraft). The overlay replaces those with
-this flake's tested, current builds; a check makes sure that's only ever
-done for the same program.
+nixpkgs packages eleven of the apps itself, from storytold's own repositories
+(PhotoCraft, VectorCraft, FilmCraft, LightCraft, PdfCraft, EffectCraft,
+SoundCraft, WordCraft, DeckCraft, CADCraft, GridCraft). The overlay replaces
+those with this flake's tested, current builds; a check makes sure that's
+only ever done for the same program.
 
 ## Fonts: `programs.artcraft.fonts`
 
@@ -675,7 +675,7 @@ you get.
 | `nixpkgs` | Libraries |
 | --- | --- |
 | `"unstable"` (default) | the `nixos-unstable` this flake pins |
-| `"stable"` | the current NixOS release (26.05 today), at the revision this flake pins and tests |
+| `"stable"` | the current NixOS release (26.11 today), at the revision this flake pins and tests |
 
 Without the module, the set is `artcraft-nix.legacyPackages.<system>.stable`.
 

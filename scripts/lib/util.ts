@@ -33,6 +33,8 @@ export interface Asset {
   assetId: number;
   /** GitHub's "sha256:<hex>". */
   digest: string;
+  /** Tarball size in bytes, from GitHub. */
+  size?: number;
 }
 
 /** versions/<repo>.json: one repository release, every package from it. */

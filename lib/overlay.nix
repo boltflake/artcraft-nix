@@ -13,12 +13,13 @@ in
   # Every app, Studio and the companions.
   candidates = names.all;
   # nixpkgs packages these from storytold's own repositories (checked
-  # against the pinned nixpkgs on 2026-11-22, and by the overlay check:
+  # against the pinned nixpkgs on 2027-01-02, and by the overlay check:
   # nixpkgs' meta.homepage must be github.com/storytold/<repo>), so ours,
   # tested and current, may replace them.
   sameAsNixpkgs = [
     "cadcraft"
     "deckcraft"
+    "effectcraft"
     "filmcraft"
     "gridcraft"
     "lightcraft"

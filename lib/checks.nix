@@ -602,7 +602,7 @@ let
         echo "nixos https://example.org/my-nixpkgs" > $work/roothome/channels
         run other-channel 1
         has "your system's nixos channel is https://example.org/my-nixpkgs"
-        has '--branch nixos-26.05.'
+        has '--branch nixos-26.11.'
         clean
         reset
         uid=0

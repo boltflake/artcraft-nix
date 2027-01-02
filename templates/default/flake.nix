@@ -6,8 +6,8 @@
 {
   inputs = {
     # Check this line. It says nixos-unstable. If `sudo nix-channel --list`
-    # shows a stable release, for example nixos-26.05, change it to
-    # nixos-26.05, so your system stays on the release it's on now. If it
+    # shows a stable release, for example nixos-26.11, change it to
+    # nixos-26.11, so your system stays on the release it's on now. If it
     # shows no `nixos` channel, find out which release your system follows
     # before you rebuild, because left as it is this line moves it to
     # unstable. `nix-instantiate --find-file nixpkgs` shows where <nixpkgs>

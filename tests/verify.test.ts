@@ -41,8 +41,25 @@ test("a good signature by the trusted signing subkey verifies, and the pin's ass
   const v = await verifyRelease(demo, release("manifest.txt", "manifest.txt.asc"), deps(files("manifest.txt", "manifest.txt.asc")));
   assert.equal(v.packages.demo["x86_64-linux"].url, "https://github.com/storytold/demo/releases/download/v1.0.0/demo-1.0.0-linux-x86_64.tar.gz");
   assert.equal(v.packages.demo["x86_64-linux"].assetId, 11);
+  assert.equal(v.packages.demo["x86_64-linux"].size, 7);
   assert.equal(v.packages.demo["aarch64-linux"].hash, `sha256-${createHash("sha256").update("tar two").digest("base64")}`);
   assert.deepEqual(v.manifest, { assetId: 13, digest: sha(bytes("manifest.txt")) });
+});
+
+test("verifyRelease records positive integer asset size and omits zero or missing sizes", async () => {
+  const r = release("manifest.txt", "manifest.txt.asc");
+  r.assets[0].size = 123_456;
+  r.assets[1].size = 0;
+  const v = await verifyRelease(demo, r, deps(files("manifest.txt", "manifest.txt.asc")));
+  assert.equal(v.packages.demo["x86_64-linux"].size, 123_456);
+  assert.equal("size" in v.packages.demo["aarch64-linux"], false);
+
+  const rMissing = release("manifest.txt", "manifest.txt.asc");
+  delete (rMissing.assets[0] as any).size;
+  rMissing.assets[1].size = -5;
+  const v2 = await verifyRelease(demo, rMissing, deps(files("manifest.txt", "manifest.txt.asc")));
+  assert.equal("size" in v2.packages.demo["x86_64-linux"], false);
+  assert.equal("size" in v2.packages.demo["aarch64-linux"], false);
 });
 
 test("a pin records the verified signature and follows a moved annotated tag for licences", async () => {
