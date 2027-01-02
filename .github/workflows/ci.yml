@@ -97,8 +97,9 @@ jobs:
 
   # What only branch CI runs, built together: the NixOS VM tests (they need
   # KVM, which x86_64 runners have) and x86_64's unfree fonts. The resolver
-  # goes through glibc and systemd-resolved (lib/vm-test.nix); in the other
-  # VM, WordCraft finds a font through the font folder (lib/vm-fonts.nix).
+  # goes through glibc and systemd-resolved (lib/vm-test.nix); the fonts VM
+  # shows WordCraft finding a font through the font folder (lib/vm-fonts.nix);
+  # and the figcraft-server VM runs services.figcraft-server (lib/vm-figcraft-server.nix).
   extras:
     needs: one-commit
     runs-on: ubuntu-26.04
@@ -113,7 +114,7 @@ jobs:
         run: |
           sudo chmod 666 /dev/kvm
           ci=.#legacyPackages.x86_64-linux.ci
-          nix build --keep-going --no-link -L "$ci.vmTests.resolver" "$ci.vmTests.fonts" "$ci.fontsUnfree"
+          nix build --keep-going --no-link -L "$ci.vmTests.resolver" "$ci.vmTests.fonts" "$ci.vmTests.figcraftServer" "$ci.fontsUnfree"
 
   # NixOS stable: both groups in each half, so checks the groups share are
   # built once. A failure fails the branch only when the branch made it fail
