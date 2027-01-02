@@ -134,7 +134,7 @@ required asset's ID and digest): a repaired upload is a new input.
 | `bump-waiting` | nixpkgs hasn't moved on `main` for 14 days | Read what it names (builds missing from cache.nixos.org) | flake.lock moves on `main` |
 | `stable-broken` / `stable-behind` | NixOS stable fails, or its snapshot lags `main` | Look at the stable legs' results | The snapshot catches up |
 | `stable-unfetchable` | A download the stable snapshot pins is gone | As `unavailable` | Every snapshot download answers |
-| `studio-hosts` | Studio's page names a host the committed list doesn't, or extraction failed | Review the host; add it to `shared/studio-hosts.json` as `disclosed` through branch CI. Marking one `blocked` changes what the option blocks: a deliberate change, so update the README with it | The list records it (or extraction works again) |
+| `studio-hosts` | Studio's page names a host the committed list doesn't, or extraction failed | Review the host; add it to `shared/studio-hosts.json` as `disclosed` through branch CI. Marking one `blocked` changes what the option blocks: a deliberate change, so update [docs/privacy.md](docs/privacy.md) and the [README](README.md) with it | The list records it (or extraction works again) |
 | `tag-mismatch` / `latest-mismatch` | A release tag on another commit than its trailer names, a release-name tag no commit on `main` names, or the Latest marker can't be placed | Look into it by hand; a tag is never moved | Reconcile finds it right |
 | `watcher-stalled` / `watcher-auth` / `update-lag` | From the hourly backstop: `watcher-stalled` when the watcher's writes or polling are stale, or something it does (a read, the update dispatch, or the hourly start of `pages.yml` or `health.yml`) has failed for over 6 hours, a disabled `pages.yml` included (a disabled `health.yml` can't report itself, and once the update run re-enables it, the next successful send can clear the error before health reads it; after a rollback to a watcher version without the hourly starts, a start error saved before it stays in `/health` until the next deploy); `watcher-auth` when its token is refused; `update-lag` when a release waits on `main` for over an hour | For `watcher-auth`, rotate the token (`wrangler secret put GITHUB_TOKEN`); otherwise look at the watcher | Three healthy checks in a row; the release lands |
 | `tooling-outdated` | A newer runner image, Node LTS line, actionlint knowing the runner labels, unlisted `nixpkgs` overlay packages, or newly published `storytold` apps | An ordinary change | The weekly check finds it current |
@@ -255,7 +255,7 @@ does the same for `office` in branch CI only, so no update run waits on
 sourceforge or Microsoft. A nixpkgs bump that moves a font's files fails
 there (or at a user's rebuild, "no file matches"): fix the entry's `keep`.
 `ci.vmTests.fonts` (branch CI, KVM) shows WordCraft finding a font through
-`/usr/local/share/fonts/artcraft-nix`. The README's table has each entry's
+`/usr/local/share/fonts/artcraft-nix`. [docs/fonts.md](docs/fonts.md)'s table has each entry's
 size: measure with `nix path-info -S` when an entry changes.
 
 ### Inputs and evidence
