@@ -231,13 +231,72 @@ fi
 section "The font folder (programs.artcraft.fonts.folder)"
 # WordCraft, GridCraft, DesignCraft, FilmCraft, TextureCraft and AniCraft
 # look for fonts only in /usr/share/fonts,
-# /usr/local/share/fonts and the home folders. The module's folder
+# /usr/local/share/fonts and the home folders. The NixOS module's folder
 # (/etc/artcraft-nix/fonts, each generation's) reaches them through a link
-# systemd-tmpfiles makes at boot and on each switch.
+# systemd-tmpfiles makes at boot and on each switch; the Home Manager module
+# links ~/.local/share/fonts/artcraft-nix (under $XDG_DATA_HOME/fonts) instead.
 fontsEtc=$root/etc/artcraft-nix/fonts
 fontsLink=$root/usr/local/share/fonts/artcraft-nix
+userFontsDir=
+case ${XDG_DATA_HOME:-} in
+  /*) userFontsDir=${XDG_DATA_HOME%/}/fonts ;;
+  *) [ -n "$home" ] && userFontsDir=$home/.local/share/fonts ;;
+esac
+userFontsLink=${userFontsDir:+$userFontsDir/artcraft-nix}
 if [ ! -e "$fontsEtc" ] && [ ! -L "$fontsEtc" ]; then
-  if [ "$nixos" = 1 ]; then
+  if [ -n "$userFontsLink" ] && { [ -e "$userFontsLink" ] || [ -L "$userFontsLink" ]; }; then
+    checkUserRoles=0
+    if [ -L "$userFontsLink" ]; then
+      if [ -d "$userFontsLink" ]; then
+        userFontsTarget=$(readlink -f -- "$userFontsLink" 2>/dev/null || true)
+        case $userFontsTarget in
+          /nix/store/*)
+            ok "$userFontsLink links the Home Manager font folder"
+            checkUserRoles=1
+            ;;
+          *)
+            note "$userFontsLink points to $(readlink -- "$userFontsLink" || echo '?'), not a Nix store path"
+            ;;
+        esac
+      else
+        problem "$userFontsLink isn't a folder that can be read (link to $(readlink -- "$userFontsLink" || echo '?'))" \
+          "run: home-manager switch (or remove the broken link)"
+        checkUserRoles=1
+      fi
+    elif [ -d "$userFontsLink" ]; then
+      note "$userFontsLink is there, not a Nix link"
+    else
+      problem "$userFontsLink is there, but isn't a folder or link" \
+        "move it away, then run: home-manager switch"
+    fi
+    if [ "$checkUserRoles" = 1 ]; then
+      for rname in carlito liberation dejavu; do
+        rlink=$userFontsDir/$rname
+        [ -e "$rlink" ] || [ -L "$rlink" ] || continue
+        if [ -L "$rlink" ]; then
+          if [ -d "$rlink" ]; then
+            rtarget=$(readlink -f -- "$rlink" 2>/dev/null || true)
+            case $rtarget in
+              /nix/store/*)
+                ok "$rlink links the Home Manager $rname role fonts"
+                ;;
+              *)
+                note "$rlink points to $(readlink -- "$rlink" || echo '?'), not a Nix store path"
+                ;;
+            esac
+          else
+            problem "$rlink isn't a folder that can be read (link to $(readlink -- "$rlink" || echo '?'))" \
+              "run: home-manager switch (or remove the broken link)"
+          fi
+        elif [ -d "$rlink" ]; then
+          note "$rlink is there, not a Nix link"
+        else
+          problem "$rlink is there, but isn't a folder or link" \
+            "move it away, then run: home-manager switch"
+        fi
+      done
+    fi
+  elif [ "$nixos" = 1 ]; then
     note "no font folder from the module: those apps see only the fonts in /usr/share/fonts, /usr/local/share/fonts and your home's font folders, not fonts.packages"
   fi
 elif [ ! -d "$fontsEtc" ]; then

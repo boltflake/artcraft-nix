@@ -45,6 +45,17 @@ let
     printf '#!${stdenv.shell}\necho photocraft\n' > $out/bin/photocraft
     chmod +x $out/bin/photocraft
   '';
+  fakeHmFonts = runCommand "artcraft-nix-font-folder-artcraft" { } ''
+    mkdir -p $out
+  '';
+  fakeHmRoleFonts = runCommand "fake-carlito-fonts" { } ''
+    mkdir -p $out/share/fonts/truetype
+  '';
+  fakeHmFiles = runCommand "home-manager-files" { } ''
+    mkdir -p $out/.local/share/fonts
+    ln -s ${fakeHmFonts} $out/.local/share/fonts/artcraft-nix
+    ln -s ${fakeHmRoleFonts}/share/fonts/truetype $out/.local/share/fonts/carlito
+  '';
 in
 runCommand "doctor-scenarios" { } ''
   set -u
@@ -221,6 +232,61 @@ runCommand "doctor-scenarios" { } ''
   rm $w/root/etc/NIXOS
   run fonts-not-nixos 0 NIXGL=1
   hasnt "no font folder from the module"
+
+  # Home Manager font links (~/.local/share/fonts/artcraft-nix and role fonts)
+  # when the NixOS /etc/artcraft-nix/fonts link isn't present.
+  reset
+  mkdir -p $w/home/.local/share/fonts
+  ln -s ${fakeHmFiles}/.local/share/fonts/artcraft-nix $w/home/.local/share/fonts/artcraft-nix
+  ln -s ${fakeHmFiles}/.local/share/fonts/carlito $w/home/.local/share/fonts/carlito
+  run hm-fonts-linked-nixos 0
+  has "ok: $w/home/.local/share/fonts/artcraft-nix links the Home Manager font folder"
+  has "ok: $w/home/.local/share/fonts/carlito links the Home Manager carlito role fonts"
+  hasnt "no font folder from the module"
+  # Also on non-NixOS and with a custom XDG_DATA_HOME.
+  rm $w/root/etc/NIXOS
+  run hm-fonts-linked-non-nixos 0 NIXGL=1
+  has "ok: $w/home/.local/share/fonts/artcraft-nix links the Home Manager font folder"
+  mkdir -p $w/home/xdg-data/fonts
+  ln -s ${fakeHmFonts} $w/home/xdg-data/fonts/artcraft-nix
+  run hm-fonts-xdg-data-home 0 NIXGL=1 XDG_DATA_HOME=$w/home/xdg-data/
+  has "ok: $w/home/xdg-data/fonts/artcraft-nix links the Home Manager font folder"
+  hasnt "//fonts"
+  run hm-fonts-relative-xdg 0 NIXGL=1 XDG_DATA_HOME=relative/xdg
+  has "ok: $w/home/.local/share/fonts/artcraft-nix links the Home Manager font folder"
+  # Non-Nix symlink target and real folder in place: notes, not problems.
+  reset
+  mkdir -p $w/home/.local/share/fonts $w/local/custom-fonts
+  ln -s $w/local/custom-fonts $w/home/.local/share/fonts/artcraft-nix
+  run hm-fonts-non-nix-link 0
+  has "note: $w/home/.local/share/fonts/artcraft-nix points to $w/local/custom-fonts, not a Nix store path"
+  rm $w/home/.local/share/fonts/artcraft-nix
+  mkdir $w/home/.local/share/fonts/artcraft-nix
+  run hm-fonts-real-dir 0
+  has "note: $w/home/.local/share/fonts/artcraft-nix is there, not a Nix link"
+  # Broken link, file in place, and role-font states.
+  reset
+  mkdir -p $w/home/.local/share/fonts
+  ln -s /nowhere $w/home/.local/share/fonts/artcraft-nix
+  run hm-fonts-broken-link 1
+  has "PROBLEM: $w/home/.local/share/fonts/artcraft-nix isn't a folder that can be read"
+  rm $w/home/.local/share/fonts/artcraft-nix
+  touch $w/home/.local/share/fonts/artcraft-nix
+  run hm-fonts-file-in-place 1
+  has "PROBLEM: $w/home/.local/share/fonts/artcraft-nix is there, but isn't a folder or link"
+  rm $w/home/.local/share/fonts/artcraft-nix
+  ln -s ${fakeHmFonts} $w/home/.local/share/fonts/artcraft-nix
+  ln -s /nowhere $w/home/.local/share/fonts/carlito
+  run hm-role-fonts-broken 1
+  has "PROBLEM: $w/home/.local/share/fonts/carlito isn't a folder that can be read"
+  rm $w/home/.local/share/fonts/carlito
+  mkdir $w/home/.local/share/fonts/carlito
+  run hm-role-fonts-dir 0
+  has "note: $w/home/.local/share/fonts/carlito is there, not a Nix link"
+  rmdir $w/home/.local/share/fonts/carlito
+  touch $w/home/.local/share/fonts/carlito
+  run hm-role-fonts-file 1
+  has "PROBLEM: $w/home/.local/share/fonts/carlito is there, but isn't a folder or link"
 
   # No portal (its name may be activatable, but the Ping doesn't answer):
   # zenity is enough; without it, a problem.
