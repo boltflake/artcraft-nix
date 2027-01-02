@@ -33,8 +33,9 @@ test("titles: every package of every repository once, by category, companions af
   const all = SOURCES.flatMap((s) => Object.keys(s.packages));
   assert.deepEqual(Object.keys(TITLES).sort(), all.slice().sort());
   assert.deepEqual(PACKAGE_ORDER.slice().sort(), all.slice().sort(), "each package exactly once");
-  assert.deepEqual(PACKAGE_ORDER.slice(15, 17), ["pdfcraft", "pdfcraft-cli"]);
-  assert.deepEqual(PACKAGE_ORDER.slice(10, 12), ["figcraft", "figcraft-server"]);
+  const at = (pkg: string) => PACKAGE_ORDER.indexOf(pkg);
+  assert.deepEqual(PACKAGE_ORDER.slice(at("pdfcraft"), at("pdfcraft") + 2), ["pdfcraft", "pdfcraft-cli"]);
+  assert.deepEqual(PACKAGE_ORDER.slice(at("figcraft"), at("figcraft") + 2), ["figcraft", "figcraft-server"]);
   for (const [pkg, t] of Object.entries(TITLES)) if (t.companionOf) assert.ok(SOURCES.find((s) => s.repo === t.companionOf)!.packages[pkg], pkg);
   const apps = CATEGORIES.flatMap((c) => c.apps);
   assert.deepEqual(apps.slice().sort(), all.filter((n) => !TITLES[n].companionOf).sort(), "every app in one category; no companion in any");

@@ -4,8 +4,8 @@
   <a href="https://boltflake.github.io/artcraft-nix/"><img src="docs/live-status.svg" width="272" alt="Live: package status"></a>
 </p>
 
-This flake packages every [ArtCraft](https://getartcraft.com) app from
-[storytold](https://github.com/storytold) for x86_64 and aarch64 Linux: the 17
+This flake packages every signed [ArtCraft](https://getartcraft.com) app from
+[storytold](https://github.com/storytold) for x86_64 and aarch64 Linux: the 18
 Craft Apps, ArtCraft Studio, and two companion tools. It's a community
 project, not affiliated with or endorsed by the ArtCraft team.
 
@@ -261,6 +261,7 @@ by your package manager, which can shadow Nix's.
 | `cadcraft` | Draft, dimension and plot 2D drawings |
 | `designcraft` | Lay out magazines, books and print documents |
 | `figcraft` | Design and prototype user interfaces |
+| `stencilcraft` | Prepare vector paths, kerf compensation, tiling, and cutter jobs *(early development)* |
 | `vectorcraft` | Draw and edit vector illustrations, SVG and PDF |
 
 ### Documents and office
@@ -941,7 +942,9 @@ nixpkgs yourself, and it's tested like any release.
 
 ### Signatures
 
-Every ArtCraft release carries `SHA256SUMS.txt` and its signature. A release
+Every release packaged here carries `SHA256SUMS.txt` and its signature (apps
+whose upstream releases aren't signed yet, such as FontCraft, stay out until
+signing lands). A release
 is pinned only if that signature is good and made by upstream's release key
 (primary fingerprint `2B76741B414AAD6CD33E631213A005C0B9D7C3ED`, signing
 subkey `568DC1F68F8FAECC797F3C7B006DAF6BB0EF334E`), and every tarball's
@@ -949,7 +952,8 @@ SHA-256 in it matches GitHub's checksum for that file; Nix then checks the
 download against it.
 
 The key is trusted on first use: it's the key attached to the releases on
-GitHub, the same in all 18 repositories, and no source outside GitHub
+GitHub, identical across the original 18 repositories on 2026-11-22 (and used
+by newer signed apps since), and no source outside GitHub
 publishes it. That protects you from a key that changes later (updates stop
 until it's looked at), not from one that was already wrong on 2026-11-22.
 A release that doesn't verify is held, and an issue opens.

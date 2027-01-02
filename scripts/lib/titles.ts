@@ -30,6 +30,7 @@ export const TITLES: Record<string, Title> = {
   cadcraft: { title: "CADCraft", description: "Draft, dimension and plot 2D drawings" },
   gridcraft: { title: "GridCraft", description: "Calculate, analyse and chart data in workbooks" },
   "craft-anything": { title: "Craft Anything", description: "Find out how any software works, then craft your own" },
+  stencilcraft: { title: "StencilCraft", description: "Prepare vector paths, kerf compensation, tiling, and cutter jobs" },
   "artcraft-studio": { title: "ArtCraft Studio", description: "The ArtCraft desktop studio" },
 };
 
@@ -46,7 +47,7 @@ export const CATEGORIES: Category[] = [
   { id: "photos", title: "Photos and images", apps: ["lightcraft", "photocraft"] },
   { id: "video", title: "Video, animation and sound", apps: ["anicraft", "effectcraft", "filmcraft", "soundcraft"] },
   { id: "3d", title: "3D textures and materials", apps: ["materialcraft", "texturecraft"] },
-  { id: "design", title: "Design and drawing", apps: ["cadcraft", "designcraft", "figcraft", "vectorcraft"] },
+  { id: "design", title: "Design and drawing", apps: ["cadcraft", "designcraft", "figcraft", "stencilcraft", "vectorcraft"] },
   { id: "documents", title: "Documents and office", apps: ["deckcraft", "gridcraft", "pdfcraft", "wordcraft"] },
   { id: "ai", title: "AI", apps: ["artcraft-studio", "craft-anything"] },
 ];

@@ -9,21 +9,22 @@ archives before the package landed.
 
 Status: ✅ built, version-checked and smoke-tested in CI on both x86_64 and
 aarch64 (in the Nix sandbox). Per-package measurements below are from the
-2026-11-22 baseline.
+2026-11-22 baseline, except where noted (StencilCraft: 2027-01-03).
 
-Checked against upstream's releases on 2026-11-22. All archives are signed
-the same way: `SHA256SUMS.txt` and `SHA256SUMS.txt.asc`, by the key in
-`keys/` (primary `2B76741B414AAD6CD33E631213A005C0B9D7C3ED`, signing subkey
-`568DC1F68F8FAECC797F3C7B006DAF6BB0EF334E`), identical in all 18
-repositories; every pinned tarball has exactly one entry in the manifest,
-equal to GitHub's digest.
+Checked against upstream's releases on 2026-11-22 (StencilCraft on
+2027-01-03). All packaged archives are signed the same way: `SHA256SUMS.txt`
+and `SHA256SUMS.txt.asc`, by the key in `keys/` (primary
+`2B76741B414AAD6CD33E631213A005C0B9D7C3ED`, signing subkey
+`568DC1F68F8FAECC797F3C7B006DAF6BB0EF334E`), identical across the original 18
+repositories on 2026-11-22 and StencilCraft; every pinned tarball has
+exactly one entry in the manifest, equal to GitHub's digest.
 
 ## Common to every Craft App
 
 - **Optional files:** the CLI's completions and man pages, the app's thumbnailer and, for an app declared with `fonts`, files under `share/<app>/fonts/`, unless already required. Optional files must be regular files without execute bits or an ELF header. Each thumbnailer must have one `Exec` and one `TryExec`, both naming programs in the app's `bin/` without a path.
 - **Archive:** `<app>-<v>-linux-<arch>/` with `bin/` (the app and its `-cli`) and `share/` (desktop file, hicolor icons, AppStream metainfo, MIME package, `doc/<app>/` with the licences). The same layout on both systems.
 - **Licences:** `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE` (MIT OR Apache-2.0); bundled fonts' `OFL-*.txt` where the app embeds fonts.
-- **Linked:** glibc, libgcc_s, and libasound for the apps with audio. Everything else is `dlopen`ed.
+- **Linked:** glibc, libgcc_s, libasound for the apps with audio, and libdbus-1 for apps that link D-Bus directly (StencilCraft). Everything else is `dlopen`ed.
 - **Common `dlopen` set** (`dlopen.common` in `pkgs/apps.nix`): wayland (`libwayland-client.so.0`, `libwayland-egl.so.1`), libxkbcommon (`libxkbcommon.so.0`, `libxkbcommon-x11.so.0`), libx11 (`libX11.so.6`, `libX11-xcb.so.1`), libxcb, libxcursor, libxi, libxrender, libglvnd (`libEGL.so.1`, `libGL.so.1`), vulkan-loader, dbus. NVIDIA's CUDA and NVENC libraries (FilmCraft) are found in `/run/opengl-driver/lib`, added to the RPATH.
 - **Version probe:** `<bin> --version` for the app and its `-cli`, with no display.
 - **Smoke:** under Xvfb with Mesa's software renderer in the Nix sandbox, started with `APPIMAGE` set: the real program's environment has no `APPIMAGE` and has `CRAFT_UPDATE_MANAGED_BY=Nix` (read from `/proc/<pid>/environ` after the wrapper's exec), a window of the app's WM class maps and stays up 5 s, and the screen isn't blank (≥ 64 colours). No golden image.
@@ -166,6 +167,15 @@ equal to GitHub's digest.
 - **Binaries (aarch64):** `craft-anything`: NEEDED libgcc_s.so.1; dlopen libEGL.so.1, libX11.so.6, libX11-xcb.so.1, libXcursor.so.1, libXi.so.6, libxcb.so.1, libxkbcommon.so.0, libxkbcommon-x11.so.0, libwayland-client.so.0, libwayland-egl.so.1, libvulkan.so.1, libdbus-1.so.3; `craft-anything-cli`: NEEDED libgcc_s.so.1; dlopen none
 - **Smoke (x86_64):** window "Craft Anything" mapped after 3.5 s (Xvfb's start included); 1380 colours; 9.6 s in all
 
+## stencilcraft: ✅ x86_64 · ✅ aarch64 · pin [versions/stencilcraft.json](../versions/stencilcraft.json)
+
+- **Release:** `storytold/stencilcraft` v0.1.1 (checked 2027-01-03); assets `stencilcraft-0.1.1-linux-x86_64.tar.gz` (154 MiB), `stencilcraft-0.1.1-linux-aarch64.tar.gz` (147 MiB)
+- **Layout:** top level `bin`, `share`; 32 files; aarch64 the same files
+- **Binaries (x86_64):** `stencilcraft`: NEEDED libdbus-1.so.3, libgcc_s.so.1; dlopen libEGL.so.1, libX11.so.6, libX11-xcb.so.1, libXcursor.so.1, libXi.so.6, libxkbcommon.so.0, libxkbcommon-x11.so.0, libwayland-client.so.0, libwayland-egl.so.1, libdbus-1.so.3, libfontconfig.so.1; `stencilcraft-cli`: NEEDED libdbus-1.so.3, libgcc_s.so.1; dlopen none
+- **Binaries (aarch64):** `stencilcraft`: NEEDED libdbus-1.so.3, libgcc_s.so.1; dlopen libEGL.so.1, libX11.so.6, libX11-xcb.so.1, libXcursor.so.1, libXi.so.6, libxcb.so.1, libxkbcommon.so.0, libxkbcommon-x11.so.0, libwayland-client.so.0, libwayland-egl.so.1, libvulkan.so.1, libdbus-1.so.3, libfontconfig.so.1; `stencilcraft-cli`: NEEDED libdbus-1.so.3, libgcc_s.so.1; dlopen none
+- **Smoke (x86_64):** window "StencilCraft" (WM class `stencilcraft`) mapped after 3.7 s (Xvfb's start included); 734 colours
+- **Smoke (aarch64):** window "StencilCraft" (WM class `stencilcraft`) mapped after 7.2 s on unstable (4.9 s on stable); 734 colours
+
 ## artcraft-studio: ✅ x86_64 · ✅ aarch64 · pin [versions/artcraft.json](../versions/artcraft.json)
 
 - **Release:** `storytold/artcraft` artcraft-v0.41.1; assets `artcraft-0.41.1-linux-x86_64.tar.gz` (49 MB), `artcraft-0.41.1-linux-aarch64.tar.gz` (50 MB)
@@ -201,6 +211,7 @@ equal to GitHub's digest.
 - **wordcraft:** from 0.22.0 the archive also has the CLI's completions and manual pages (installed, as PhotoCraft's).
 - **texturecraft:** from 0.7.0 the archive also has the CLI's completions and manual pages (installed, as PhotoCraft's), and its WM class is `ai.storyteller.texturecraft` (earlier releases used `texturecraft` without the prefix).
 - **materialcraft:** WM class without the `ai.storyteller.` prefix (`materialcraft`).
+- **stencilcraft:** WM class without the `ai.storyteller.` prefix (`stencilcraft`, though its desktop file sets `StartupWMClass=ai.storyteller.stencilcraft`); also `dlopen`s `libfontconfig.so.1` and directly links `libdbus-1.so.3` (Bluetooth backend). Ships 13 OFL font notices in `share/doc/stencilcraft` without bundling separate script font files (`fonts = true` is kept to match the licence check). Upstream marks it early development.
 - **effectcraft, soundcraft:** no bundled fonts (no OFL files).
 - **pdfcraft-cli:** a flat archive: the binary, licences (with the fonts' OFL files) and README.md (left out). From 0.22.0 it also has ATTRIBUTION.md and a `licenses/` folder of third-party licences, both installed with the licences. Real-command check: `text` and `render` on a fixture PDF.
 - **figcraft-server:** a flat archive: the binary, licences, and deployment files for other systems (install.sh, systemd units, Caddyfile, nginx.conf, server.md), left out. Check: starts on sandbox loopback with a temporary `--data` and answers `GET /healthz` with `ok`.
