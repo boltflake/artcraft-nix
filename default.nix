@@ -52,6 +52,4 @@ in
   inherit flake;
   # The whole suite (the flake's `default`), under a name nix-env can show.
   suite = packages.default or null;
-  # NixOS stable for this system; fetched only when used.
-  stable = flake.legacyPackages.${system}.stable or { };
 }

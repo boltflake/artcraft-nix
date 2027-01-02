@@ -9,7 +9,7 @@
 { self, pkgs }:
 let
   inherit (pkgs.stdenv.hostPlatform) system;
-  ours = self.packages.${system} or { };
+  ours = import ../pkgs { inherit pkgs; };
   available = ours ? figcraft-server && !(ours.figcraft-server.meta.unavailable or false);
 in
 if !available then

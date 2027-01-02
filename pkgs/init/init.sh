@@ -227,7 +227,7 @@ BRANCH=$branch HOST=$host SAID=$said HEADER=$header REBUILD=$rebuild SYSTEM="$(u
   { skipping = 0 }
   /^    nixpkgs\.url = "github:NixOS\/nixpkgs\/nixos-unstable";$/ {
     print said
-    print "    # (This flake'"'"'s packages bring their own nixpkgs either way.)"
+    print "    # (The module builds the apps with this nixpkgs by default.)"
     print "    nixpkgs.url = \"github:NixOS/nixpkgs/" branch "\";"
     url++; next
   }
@@ -606,6 +606,6 @@ echo
 echo "Next, build your system with it:"
 echo "  $rebuild"
 [ "$fellBack" = 0 ] || echo "(Your host name, ${current:-unknown}, can't be a configuration's name, so it's \`nixos\`.)"
-echo "Options for the ArtCraft apps (which apps, NixOS stable, the analytics block) are in flake.nix's comments."
+echo "Options for the ArtCraft apps (which apps, package builds, the analytics block) are in flake.nix's comments."
 echo "To go back before rebuilding, delete $dir/flake.nix. After rebuilding, delete it"
 echo "(and flake.lock) and rebuild again, or boot the previous generation."

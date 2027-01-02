@@ -107,7 +107,7 @@ any other key or subkey is held with an `integrity` issue.
 
 **A key change** is a reviewed hand commit to `keys/`, through branch CI,
 after checking with upstream. On the next run, releases held for an unknown
-key are verified afresh; stable pins keep their verified hashes.
+key are verified afresh.
 
 ## When an issue opens
 
@@ -132,8 +132,6 @@ required asset's ID and digest): a repaired upload is a new input.
 | `update-failed` | A job failed or was cancelled (infrastructure, not a release) | Look at the run | A run completes cleanly |
 | `resolve-failed` | A repository couldn't be read | Usually GitHub; it retries | The repository reads again |
 | `bump-waiting` | nixpkgs hasn't moved on `main` for 14 days | Read what it names (builds missing from cache.nixos.org) | flake.lock moves on `main` |
-| `stable-broken` / `stable-behind` | NixOS stable fails, or its snapshot lags `main` | Look at the stable legs' results | The snapshot catches up |
-| `stable-unfetchable` | A download the stable snapshot pins is gone | As `unavailable` | Every snapshot download answers |
 | `studio-hosts` | Studio's page names a host the committed list doesn't, or extraction failed | Review the host; add it to `shared/studio-hosts.json` as `disclosed` through branch CI. Marking one `blocked` changes what the option blocks: a deliberate change, so update [docs/privacy.md](docs/privacy.md) and the [README](README.md) with it | The list records it (or extraction works again) |
 | `tag-mismatch` / `latest-mismatch` | A release tag on another commit than its trailer names, a release-name tag no commit on `main` names, or the Latest marker can't be placed | Look into it by hand; a tag is never moved | Reconcile finds it right |
 | `watcher-stalled` / `watcher-auth` / `update-lag` | From the hourly backstop: `watcher-stalled` when the watcher's writes or polling are stale, or something it does (a read, the update dispatch, or the hourly start of `pages.yml` or `health.yml`) has failed for over 6 hours, a disabled `pages.yml` included (a disabled `health.yml` can't report itself, and once the update run re-enables it, the next successful send can clear the error before health reads it; after a rollback to a watcher version without the hourly starts, a start error saved before it stays in `/health` until the next deploy); `watcher-auth` when its token is refused; `update-lag` when a release waits on `main` for over an hour | For `watcher-auth`, rotate the token (`wrangler secret put GITHUB_TOKEN`); otherwise look at the watcher | Three healthy checks in a row; the release lands |
@@ -144,8 +142,7 @@ required asset's ID and digest): a repaired upload is a new input.
 `update.yml`, as in t3code-nix: resolve (read upstream and `main` fresh, verify,
 write pins), test the candidate on both systems in parts
 (`scripts/lib/parts.ts`: three app parts by size, Studio, the flake-wide checks,
-`default-build`) and NixOS stable's two halves (each running both groups,
-merged by `merge-parts.ts`), then narrow if it failed (`main`
+`default-build`), then narrow if it failed (`main`
 alone in parts, each input alone, the final tree again), publish (fast-forward
 only; when `main` moves, during any stage, the run starts again on the new
 `main`, at most 3 runs in a row, and drops its verdicts on the old), reconcile
@@ -154,11 +151,7 @@ produce a complete result; a check failing is a verdict read from its result
 file. The CI's GitHub client (`scripts/ci/gh.ts`) tries reads up to three
 times and sends writes once, since a lost reply may hide one that worked. Every run
 tests every package. A held release is retried in a run with
-nothing new; so is a NixOS-stable snapshot that lags `main`'s releases (the
-input `stable-snapshot`, with no files: main's tree is tested, and the snapshot
-moves, with no release name, only once stable-next passes). A catch-up that
-stable-next turned down with complete results isn't retried until `main` moves
-(the `stable-behind` issue records the tree).
+nothing new.
 
 **Releases** are named `YYYY.MM.DD.N` and allocated by publish only
 (`scripts/lib/releases.ts`): the trailer `Artcraft-Release:` in the commit,
@@ -173,16 +166,11 @@ seconds, for the status page's speed figures.
 `publishedAt` to `main` moving, counting only runs with nothing ahead of
 them, without runner queue time. Branch CI and update runs record a job
 sampler (`scripts/ci/sample.sh`) for the timings. If the target is missed,
-testing only what changed is worth revisiting. Branch CI and update runs' `test` and `final` stages run NixOS stable in two
-halves by repository, each with both groups (`stable.ts --half`), because the
-groups' checks share derivations whenever the snapshot matches (or nearly
-matches) the pins; `merge-parts.ts` merges the halves into whole-group results
-for narrowing and publish. Quiet update runs skip the `studio-hosts`
-diagnostic unless dispatched with `studio_hosts=true` (as `landed.yml` does),
-a `studio-hosts` issue is open, Studio or the snapshot moves, or a non-empty
-candidate runs while Studio's snapshot differs; when default and stable pin
-the same Studio archive, `studio-hosts` builds and extracts it once for both
-scopes.
+testing only what changed is worth revisiting. Quiet update runs skip the
+`studio-hosts` diagnostic unless dispatched with `studio_hosts=true` (as
+`landed.yml` does), a `studio-hosts` issue is open, or Studio moves;
+`scripts/studio-hosts.ts` extracts Studio's embedded `index.html` once from
+the pinned archive and emits observations with `channel: null`.
 
 ## Making changes
 
@@ -248,11 +236,10 @@ entry's group, package, the files kept (`keep`, when nixpkgs ships the
 same faces in several formats) and the families it must provide. An entry
 belongs in the default groups only when an app names the family (a font
 list, a default document, a theme, a substitution table); fallbacks the
-apps embed go in `extras`. `font-catalogue` (the default suite, and each
-NixOS-stable suite) builds the free groups and holds each entry to its
-families with `fc-scan`, and the set to no face twice; `ci.fontsUnfree`
-does the same for `office` in branch CI only, so no update run waits on
-sourceforge or Microsoft. A nixpkgs bump that moves a font's files fails
+apps embed go in `extras`. `font-catalogue` (in the default checks suite) builds the free groups and
+holds each entry to its families with `fc-scan`, and the set to no face
+twice; `ci.fontsUnfree` does the same for `office` in branch CI only, so no
+update run waits on sourceforge or Microsoft. A nixpkgs bump that moves a font's files fails
 there (or at a user's rebuild, "no file matches"): fix the entry's `keep`.
 `ci.vmTests.fonts` (branch CI, KVM) shows WordCraft finding a font through
 `/usr/local/share/fonts/artcraft-nix`. [docs/fonts.md](docs/fonts.md)'s table has each entry's
@@ -260,14 +247,13 @@ size: measure with `nix path-info -S` when an entry changes.
 
 ### Inputs and evidence
 
-A candidate's inputs have a kind (`scripts/ci/candidate.ts` `KINDS`):
-a release, a marker-only change to main's own release, the nixpkgs bump,
-the nixpkgs-stable pin, a stable snapshot marker, or the snapshot catch-up.
-Narrowing, verdicts and publish ask that table whether an input can be
-held, passes a release when it lands, gets a narrowing job of its own,
-changes what NixOS stable builds, is gated on NixOS stable, or needs a
-release name; a new sort of input is a new row there. These places still
-go by an input's name, and a new input must be taught to each:
+A candidate's inputs have one of three kinds (`scripts/ci/candidate.ts`
+`KINDS`): a repository release (`release`), a marker-only change to main's
+own release (`marker`), or the nixpkgs bump (`nixpkgs`). Narrowing, verdicts
+and publish ask that table whether an input can be held, passes a release
+when it lands, or needs a release name; a new sort of input is a new row
+there. These places still go by an input's name, and a new input must be
+taught to each:
 
 - `scripts/ci/candidate.ts`: `make()` (which changed file is which input)
   and `kindOf()` (an inputs.json written without kinds);
@@ -275,25 +261,37 @@ go by an input's name, and a new input must be taught to each:
   package. Miss it and every issue about the input closes on the next run
   as "no longer packaged";
 - `scripts/update.ts`: `bumpBudget`, `retryRepos` and the held moves'
-  retry tell app releases from the nixpkgs moves by name;
+  retry tell app releases from `nixpkgs` by name;
 - `scripts/ci/test.ts` (an input alone's check scope) and `update.yml`'s
   copy of `flake.lock` for the `nixpkgs` input.
 
 Release names follow the table alone.
 
-Evidence about main's tree as a run found it (`stable-current`, main's
-stable verdict, `env-ok`), and the run's `test-failed`, `combination-failed`
-and `env-broken` verdicts, are dropped when main moved under the run
-(`main-moved`, from publish or reconcile, `scripts/ci/moved.ts`); evidence about the snapshot as the run found
-it (resolve's about its downloads, and the Studio hosts diagnostic of its
-Studio) is dropped too when main moved or the landing moved the snapshot
-(the next run looks at the new pins).
+Evidence about main's tree as a run found it (`env-ok`), and the run's
+`test-failed`, `combination-failed` and `env-broken` verdicts, are dropped
+when main moved under the run (`main-moved`, from publish or reconcile,
+`scripts/ci/moved.ts`). Studio's `studio-hosts` diagnostic runs once against
+the candidate's single `artcraft` pin and emits observations with
+`channel: null`.
+
+### Weekly NixOS-stable compatibility check
+
+`.github/workflows/tooling.yml` includes a weekly read-only compatibility
+job that evaluates and checks artcraft-nix against the current NixOS stable
+release branch (`nixos-26.11`). It catches packaging or module evaluation
+drift for users whose NixOS or Home Manager modules build artcraft-nix
+against their own stable `pkgs`, without maintaining a separate
+`versions/stable/` snapshot or gating `main` updates. When a new NixOS
+release branches (every six months), update the NixOS release branch name
+(`nixos-26.11`) in `.github/workflows/tooling.yml`.
 
 ### The status page's fixtures and demo
 
-`tests/fixtures/status*/` and `docs/status-demo.html` are generated from
-upstream's real releases and main's pins: after a change to the status page
-(`scripts/status*.ts`, `scripts/lib/titles.ts`) or the pins, run
+`tests/fixtures/status*/` and `docs/status-demo.html` are generated purely
+from the frozen historical releases in
+`tests/fixtures/status-demo/upstream.json` (independent of live
+`versions/*.json` pins): after a change to the status page
+(`scripts/status*.ts`, `scripts/lib/titles.ts`), run
 `node tests/fixtures/status-demo/make.ts` and commit what it writes (the
 `unit` check fails until they match).
 

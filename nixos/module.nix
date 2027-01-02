@@ -1,11 +1,4 @@
 # programs.artcraft for NixOS (the flake's nixosModules.default).
-#
-#   packages: this flake's own packages, by system
-#   stable:   the NixOS-stable set (legacyPackages.<system>.stable), by system
-{
-  packages,
-  stable ? { },
-}:
 {
   config,
   lib,
@@ -18,8 +11,6 @@ let
     inherit
       lib
       pkgs
-      packages
-      stable
       cfg
       ;
   };
@@ -53,6 +44,14 @@ let
 in
 {
   _file = ./module.nix;
+
+  imports = [
+    (lib.mkRemovedOptionModule [ "programs" "artcraft" "nixpkgs" ] ''
+      Remove this option to use your system's nixpkgs.
+      To use artcraft-nix's pinned builds instead, set programs.artcraft.packages to
+      artcraft-nix.packages.''${pkgs.stdenv.hostPlatform.system}.
+    '')
+  ];
 
   options.programs.artcraft =
     common.commonOptions {

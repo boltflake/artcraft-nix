@@ -1,17 +1,13 @@
 // Publish a tested candidate to main (the publish job), as in t3code-nix's
 // publish.ts, with this repo's release names.
 //
-//   node publish.ts CANDIDATE_DIR FINAL_NAMES EXPECTED_TREE [MOVE_JSON]
+//   node publish.ts CANDIDATE_DIR FINAL_NAMES EXPECTED_TREE
 //
 // Runs in a checkout of the candidate's base, with push credentials.
 // Environment: RUN_ID, RUN_URL, ATTEMPT, DRY_RUN, GITHUB_REF.
 //
 // 1. The tree of the base plus exactly the final inputs must be the tree the
-//    tests ran on. With MOVE_JSON ({move: true} when stable-next passed on
-//    both systems), the NixOS-stable snapshot moves: versions/stable/ takes
-//    the tree's pins, and the published tree is checked to differ from the
-//    tested one only there (no default check reads the snapshot, so the
-//    default results stand for it).
+//    tests ran on, and must differ from the base tree.
 // 2. When the publish changes an app's version, it allocates a release name,
 //    YYYY.MM.DD.N (lib/releases.ts), on the base's first-parent history, and
 //    writes it as the commit's trailer.
@@ -27,25 +23,16 @@
 //    real failure.
 // 5. Only what landed is evidence: test-passed for each input, and a
 //    downgrade for an input that moved back.
-// 6. The snapshot catch-up (candidate.ts's file-less stable-snapshot input):
-//    lands only when the snapshot moves, with no release name and no
-//    test-passed; otherwise nothing lands, and only the stable evidence is
-//    returned. A stable-behind whose stable-next was complete carries the
-//    tree (fingerprint `tree:<tree>`), so idle runs don't retry it.
 //
 // Prints {observations, release, dryRun}.
 import { Failed, git, timing, tryRun } from "../lib/util.ts";
 import { allocate, firstParent, needsRelease, trailerOf, TRAILER } from "../lib/releases.ts";
 import { compareVersions } from "../../shared/sources.ts";
 import { obs, type Observation } from "../update.ts";
-import { kindOf, load, rules, tree, type Input } from "./candidate.ts";
-import { behind, movedTree } from "../lib/snapshot.ts";
+import { kindOf, load, publicationInputs, rules, tree, type Input } from "./candidate.ts";
 import { client, type Client } from "./gh.ts";
 import { restart } from "./moved.ts";
 
-/** publish's MOVE_JSON (stable.ts --move-json): whether the snapshot moves,
- * and the stable group's own outcome on the published set. */
-export interface Move { move: boolean; reason?: string; stable?: "pass" | "fail" | "incomplete"; stableFailed?: string[]; decided?: boolean }
 export const PUSH_TRIES = 4;
 export const PUSH_WAIT_MS = 5000;
 const STATUS_LAG = 'Required status check "tested" is expected';
@@ -107,10 +94,9 @@ async function runTiming(env: NodeJS.ProcessEnv): Promise<Timing | null> {
   }
 }
 
-export const commitMessage = (inputs: Input[], final: string[], release: string | null, moved: boolean, timing: Timing | null = null, runId: string | null = null) => {
-  const chosen = inputs.filter((i) => final.includes(i.name) && kindOf(i) !== "catch-up");
-  const subject = !chosen.length ? "NixOS stable: catch the snapshot up with main"
-    : chosen.length === 1
+export const commitMessage = (inputs: Input[], final: string[], release: string | null, timing: Timing | null = null, runId: string | null = null) => {
+  const chosen = publicationInputs(inputs, final);
+  const subject = chosen.length === 1
     ? `Update ${chosen[0].name} ${chosen[0].from ?? "(new)"} -> ${chosen[0].to}`
     : `Update ${chosen.map((i) => i.name).join(", ")}`;
   const body = chosen.length > 1 ? chosen.map((i) => `- ${i.name} ${i.from ?? "(new)"} -> ${i.to}`).join("\n") : "";
@@ -121,39 +107,24 @@ export const commitMessage = (inputs: Input[], final: string[], release: string 
     runId ? `Artcraft-Run: ${runId}` : "",
     release && timing ? `Artcraft-Queue: ${timing.queue}\nArtcraft-Waited: ${timing.waited}` : "",
   ].filter(Boolean).join("\n");
-  return [subject, body, moved ? "NixOS stable: the snapshot moves to these pins." : "", trailers].filter(Boolean).join("\n\n");
+  return [subject, body, trailers].filter(Boolean).join("\n\n");
 };
 
 export async function publish(dir: string, final: string[], expectedTree: string, gh: Client, env: NodeJS.ProcessEnv,
-  remote = "origin", move: Move | null = null, now = new Date()): Promise<{ observations: Observation[]; release: string | null }> {
+  remote = "origin", now = new Date()): Promise<{ observations: Observation[]; release: string | null }> {
   const c = load(dir);
+  const chosen = publicationInputs(c.inputs, final);
   const dry = env.DRY_RUN === "true";
   if (!dry && env.GITHUB_REF && env.GITHUB_REF !== "refs/heads/main") throw new Failed(`a real run publishes only from main, not ${env.GITHUB_REF}`);
   if (git("rev-parse", "HEAD") !== c.base) throw new Failed(`checkout is not the candidate's base ${c.base}`);
-  const tested = tree(dir, final.join(","));
+  const tested = tree(dir, chosen.map((i) => i.name).join(","));
   if (tested !== expectedTree) throw new Failed(`tree ${tested} is not the tested tree ${expectedTree}`);
-  const published = move?.move ? movedTree(tested) : tested;
-  const moved = published !== tested;
-  const chosen = c.inputs.filter((i) => final.includes(i.name));
-  const observations: Observation[] = [];
-  // A catch-up alone whose move didn't pass: nothing to land, only the
-  // stable evidence (main's tree is what was tested).
-  const catchUpOnly = chosen.length > 0 && chosen.every((i) => kindOf(i) === "catch-up");
-  const lagging = behind(published);
-  observations.push(lagging.length
-    ? obs("stable-behind", null, null, `the NixOS-stable snapshot lags for ${lagging.join(", ")}: ${move?.reason ?? "stable-next didn't pass on both systems"}`,
-      // The tree whose move stable-next turned down outright: an idle run
-      // doesn't retry its catch-up (held.ts's snapshotStuck).
-      move?.decided ? { fingerprint: `tree:${published}` } : {})
-    : obs("stable-current", null));
-  // The snapshot's own builds (the stable group), independent of lag.
-  if (move?.stable === "fail") observations.push(obs("stable-broken", null, null, `NixOS stable fails: ${(move.stableFailed ?? []).join(", ")}`));
-  if (move?.stable === "pass") observations.push(obs("stable-ok", null));
+  const baseTree = git("rev-parse", `${c.base}^{tree}`);
+  if (tested === baseTree) throw new Failed(`tested tree ${tested} equals base tree ${baseTree}: nothing to publish`);
 
   // What reached main: evidence for the issues, only once it has.
   const evidence = (at: string, msg: string, name: string | null): Observation[] => [
-    ...observations,
-    obs("published", null, name ?? at, msg, { stableChanged: moved || chosen.some((i) => rules(i).changesStable), ...(moved ? { snapshotMoved: true } : {}) }),
+    obs("published", null, name ?? at, msg),
     // A set landed after passing the full suite: the build environment works.
     obs("env-ok", null),
     // A marker-only input tested no release: it passes none (a hold on
@@ -168,15 +139,6 @@ export async function publish(dir: string, final: string[], expectedTree: string
   // candidate is never rebased). Checked first, so a release name another
   // publish took meanwhile isn't mistaken for a conflict.
   const redispatch = async (why: string) => ({ observations: await restart(gh, env, why), release: null });
-  if (catchUpOnly && !moved) {
-    // About main's tree as it was: stale if main has moved since (a hand
-    // repair, say), and a new run judges the new one.
-    if (!dry) {
-      git("fetch", "-q", remote, "main");
-      if (git("rev-parse", "FETCH_HEAD") !== c.base) return redispatch("main moved during the catch-up");
-    }
-    return { observations, release: null };
-  }
   // An earlier try of this very publish that landed (the bot's commit of
   // this tree on this base): done, whatever its release name.
   const landedAt = (head: string) => {
@@ -191,7 +153,7 @@ export async function publish(dir: string, final: string[], expectedTree: string
   const needs = needsRelease(changes);
   const alreadyLanded = (head: string) => {
     const msg = git("log", "-1", "--format=%B", head);
-    return git("rev-parse", `${head}^{tree}`) === published
+    return git("rev-parse", `${head}^{tree}`) === tested
       && tryRun("git", ["rev-parse", `${head}^`]).stdout === c.base
       && git("log", "-1", "--format=%ae", head) === BOT[3].split("=")[1]
       && !!env.RUN_ID && new RegExp(`^Artcraft-Run: ${env.RUN_ID}$`, "m").test(msg)
@@ -210,8 +172,8 @@ export async function publish(dir: string, final: string[], expectedTree: string
   // reports it) is taken too: publish never blocks on it, nor moves it.
   const tagged = dry ? [] : git("ls-remote", "--tags", remote, "refs/tags/20*").split("\n").map((l) => l.split("refs/tags/")[1]).filter((t): t is string => !!t);
   const release = needs ? allocate([...firstParent(c.base).map((x) => x.trailer).filter((t): t is string => !!t), ...tagged], now) : null;
-  const message = commitMessage(c.inputs, final, release, moved, release ? await runTiming(env) : null, env.RUN_ID ?? null);
-  const sha = git(...BOT, "commit-tree", published, "-p", c.base, "-m", message);
+  const message = commitMessage(c.inputs, final, release, release ? await runTiming(env) : null, env.RUN_ID ?? null);
+  const sha = git(...BOT, "commit-tree", tested, "-p", c.base, "-m", message);
   const landed = (at: string) => evidence(at, message, release);
 
   const candidateRef = `refs/heads/bot/candidate/${env.RUN_ID ?? "local"}`;
@@ -270,12 +232,13 @@ export async function publish(dir: string, final: string[], expectedTree: string
 }
 
 if (import.meta.main) {
-  const [dir, names, expected, moveJson] = process.argv.slice(2);
-  if (!dir || names === undefined || !expected) {
-    console.error("usage: publish.ts CANDIDATE_DIR FINAL_NAMES EXPECTED_TREE [MOVE_JSON]");
+  const argv = process.argv.slice(2);
+  const [dir, rawNames, expected] = argv;
+  if (argv.length !== 3 || !dir || !expected) {
+    console.error("usage: publish.ts CANDIDATE_DIR FINAL_NAMES EXPECTED_TREE");
     process.exit(2);
   }
   const gh = client();
-  const r = await publish(dir, names.split(",").filter(Boolean), expected, gh, process.env, "origin", moveJson ? JSON.parse(moveJson) : null);
+  const r = await publish(dir, rawNames ? rawNames.split(",") : [], expected, gh, process.env);
   console.log(JSON.stringify({ ...r, dryRun: gh.actions ?? null }, null, 2));
 }

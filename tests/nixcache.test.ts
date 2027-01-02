@@ -14,12 +14,11 @@ const sp = (name: string, tag = "") => `${S}${(String(n++).padStart(6, "0") + ta
 /** A graph: name -> derivation; each has `out` (and `lib` if asked). */
 class Graph {
   drvs = new Map<string, Drv>();
-  add(name: string, inputs: [Drv & { path: string }, string[]][] = [], opts: { lib?: boolean; fixed?: boolean; tag?: string; hash?: string; local?: boolean } = {}) {
+  add(name: string, inputs: [Drv & { path: string }, string[]][] = [], opts: { lib?: boolean; fixed?: boolean; tag?: string } = {}) {
     const path = sp(name, opts.tag) + ".drv";
     const outputs: Record<string, string | null> = { out: opts.fixed ? null : sp(name, opts.tag) };
     if (opts.lib) outputs.lib = sp(`${name}-lib`, opts.tag);
-    const d: Drv & { path: string } = { path, name, outputs, inputs: Object.fromEntries(inputs.map(([i, o]) => [i.path, o])), ...(opts.fixed ? { fixed: true } : {}),
-      ...(opts.hash ? { hash: opts.hash } : {}), ...(opts.local ? { local: true } : {}) };
+    const d: Drv & { path: string } = { path, name, outputs, inputs: Object.fromEntries(inputs.map(([i, o]) => [i.path, o])), ...(opts.fixed ? { fixed: true } : {}) };
     this.drvs.set(path, d);
     return d;
   }
@@ -61,8 +60,11 @@ test("parseShow reads format 4 and the older layout, and marks downloads", () =>
   const old = parseShow(JSON.stringify({
     [`${S}aaaa0000000000000000000000000000-x-1.drv`]: { name: "x-1", outputs: { out: { path: `${S}bbbb0000000000000000000000000000-x-1` } },
       inputDrvs: { [`${S}cccc0000000000000000000000000000-gcc-16.drv`]: ["lib"] } },
+    [`${S}dddd0000000000000000000000000000-src.tar.gz.drv`]: { name: "src.tar.gz", outputs: { out: { path: `${S}eeee0000000000000000000000000000-src.tar.gz`, hashAlgo: "sha256", hash: "aa".repeat(32) } },
+      inputDrvs: {} },
   }));
-  assert.deepEqual([...old.values()][0].inputs, { [`${S}cccc0000000000000000000000000000-gcc-16.drv`]: ["lib"] });
+  assert.deepEqual(old.get(`${S}aaaa0000000000000000000000000000-x-1.drv`)!.inputs, { [`${S}cccc0000000000000000000000000000-gcc-16.drv`]: ["lib"] });
+  assert.equal(old.get(`${S}dddd0000000000000000000000000000-src.tar.gz.drv`)!.fixed, true);
   assert.equal(nameOf(`${S}cccc0000000000000000000000000000-gcc-16.drv`), "gcc-16");
 });
 
@@ -215,50 +217,4 @@ test("fetchNarinfo: 404 is missing, 200 gives references, 5xx is retried then un
   const down = await fetchNarinfo(`${S}${"down".padEnd(32, "0")}-x`);
   assert.equal(down.status, "unknown");
   assert.equal(calls, 3);
-});
-
-test("compare (snapshot move): new versions and new packages are the flake's own work by their pinned downloads; nixpkgs misses still count", async () => {
-  const g = new Graph();
-  const hook = g.add("auto-patchelf-hook"), gcc = g.add("gcc-16", [], { lib: true }), gtk = g.add("gtk+3-3.24");
-  const pins = new Set<string>();
-  /** A package of the flake: a pinned download, an unwrapped build on it, a
-   * trivial (local) script, and a wrapper; extra nixpkgs inputs optional. */
-  const mk = (name: string, v: string, extra: (Drv & { path: string })[] = []) => {
-    const hash = `sha256-${name}${v}`;
-    pins.add(hash);
-    const src = g.add(`${name}-${v}.tar.gz`, [], { fixed: true, hash });
-    const pkg = g.add(`${name}-unwrapped-${v}`, [[src, ["out"]], [hook, ["out"]], [gcc, ["lib"]], ...extra.map((e) => [e, ["out"]] as [Drv & { path: string }, string[]])]);
-    const script = g.add(`${name}-launcher`, [], { local: true });
-    return g.add(`${name}-${v}`, [[pkg, ["out"]], [script, ["out"]], [gtk, ["out"]]]);
-  };
-  const base = mk("tool", "1.0");
-  const nixpkgs = new Set(outs(hook, gcc, gtk));
-  const run = (next: (Drv & { path: string })[], held = nixpkgs) =>
-    compare({ x: [base.path] }, { x: next.map((d) => d.path) }, g.show, cache(held), undefined, pins);
-  // A new version, and a package added since the snapshot: nothing missing.
-  assert.deepEqual(await run([mk("tool", "1.1"), mk("other", "3.0")]), { missing: [], unknown: [] });
-  // The nixpkgs bump's rule (exact baseline names) would take them for nixpkgs builds.
-  assert.deepEqual((await compare({ x: [base.path] }, { x: [mk("tool", "1.2").path] }, g.show, cache(nixpkgs))).missing, ["x: tool-1.2"]);
-  // A nixpkgs dependency only the new version has, missing from the cache.
-  const libnew = g.add("libnew-2.0", [[g.add("libnew-2.0.tar.gz", [], { fixed: true, hash: "sha256-upstream" }), ["out"]]]);
-  assert.deepEqual((await run([mk("tool", "1.3", [libnew])])).missing, ["x: libnew-2.0"]);
-  // A nixpkgs derivation sharing a pname with the flake's own (tool-9.0, not
-  // built on a pinned download) is still a miss.
-  const imposter = g.add("tool-9.0", [[g.add("tool-9.0.tar.gz", [], { fixed: true, hash: "sha256-nixpkgs-tool" }), ["out"]]]);
-  assert.deepEqual((await run([mk("tool", "1.4", [imposter])])).missing, ["x: tool-9.0"]);
-});
-
-test("parseShow: a fixed output's hash as SRI from either layout, and never-substituted derivations", () => {
-  const hex = "aa".repeat(32);
-  const m = parseShow(JSON.stringify({
-    "/nix/store/00000000000000000000000000000000-a.drv": { name: "a", outputs: { out: { path: "/nix/store/x-a", hashAlgo: "r:sha256", hash: hex } }, inputDrvs: {} },
-    "/nix/store/11111111111111111111111111111111-b.drv": { name: "b", outputs: { out: { hash: "sha256-qqqq", method: "flat" } }, inputs: { drvs: {} } },
-    "/nix/store/22222222222222222222222222222222-c.drv": { name: "c", outputs: { out: { path: "/nix/store/y-c" } }, inputs: { drvs: {} }, env: { allowSubstitutes: "" } },
-    "/nix/store/33333333333333333333333333333333-d.drv": { name: "d", outputs: { out: { path: "/nix/store/y-d" } }, inputs: { drvs: {} }, structuredAttrs: { allowSubstitutes: false } },
-    "/nix/store/44444444444444444444444444444444-e.drv": { name: "e", outputs: { out: { path: "/nix/store/y-e" } }, inputs: { drvs: {} }, env: { allowSubstitutes: "1" } },
-  }));
-  const get = (k: string) => [...m.values()].find((d) => d.name === k)!;
-  assert.equal(get("a").hash, `sha256-${Buffer.from(hex, "hex").toString("base64")}`);
-  assert.equal(get("b").hash, "sha256-qqqq");
-  assert.deepEqual(["c", "d", "e"].map((k) => !!get(k).local), [true, true, false]);
 });

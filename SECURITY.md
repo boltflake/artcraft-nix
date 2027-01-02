@@ -7,8 +7,11 @@ Please report security problems privately, never in a public issue:
 (the repository's Security tab, "Report a vulnerability"). Include:
 
 - what you found, its impact, and how to reproduce it
-- what's affected, if you know: the package, and whether it's the
-  [NixOS stable](README.md#nixos-stable) set
+- what's affected, if you know: the package, how it's consumed (the NixOS or
+  Home Manager module default using your own `pkgs`, `overlays.default`, or
+  a pinned direct flake package such as `packages.<system>.*` / `nix run`),
+  and the `nixpkgs` revision in use (`nix flake metadata /etc/nixos` lists
+  it)
 - the artcraft-nix commit or release you're on: `nix flake metadata
   /etc/nixos` (or your flake's folder) lists it; otherwise the flake ref or
   tarball URL you used
@@ -31,9 +34,9 @@ A vulnerability in an ArtCraft app itself, one that also happens without
 Nix, goes to that app's repository under
 [storytold](https://github.com/storytold). Fixed releases reach this flake
 through the same update runs and tests as any release. If upstream has fixed
-it but this flake still ships the vulnerable version (the
-[NixOS stable](README.md#nixos-stable) set can lag, and a held release stays
-held), that belongs here, as a private report too.
+it but this flake still ships the vulnerable version (for example, a held
+release stays held while a check fails), that belongs here, as a private
+report too.
 
 ## Supported versions
 

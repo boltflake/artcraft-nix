@@ -120,9 +120,9 @@ function readBlobs(ids: string[]): Map<string, string> {
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 1 << 30 });
 
 /** `main`'s history at REF from git: one walk of its first-parent history
- * of the pins directly in versions/ (not NixOS stable's copies in
- * versions/stable/, which share their names). Every option that changes
- * the result is given, so git's configuration can't: the root commit's
+ * of the pins directly in versions/ (ignoring nested files such as historical
+ * copies under versions/stable/, which share their names). Every option that
+ * changes the result is given, so git's configuration can't: the root commit's
  * files (`--root`), a merge as one change against its first parent, no
  * rename detection. */
 export function gitHistory(ref = "HEAD"): History {
@@ -162,8 +162,8 @@ export function gitHistory(ref = "HEAD"): History {
 /** The same from a fixture's history.json: `{"commits": [{"commit", "at",
  * "message", "files": {"<path>": <JSON> | null}}]}`, oldest first, each
  * commit listing the files it changes. The tree is every file the commits
- * leave. Paths outside versions/*.json (versions/stable/, versions/
- * nixpkgs-stable.json) are part of the tree but never of the history. */
+ * leave. Paths outside versions/*.json (such as nested directories or
+ * non-pin files) are part of the tree but never of the history. */
 export function fixtureHistory(data: any): History {
   const tree = new Map<string, any>();
   const commits: Commit[] = [];
@@ -354,49 +354,6 @@ export function medianDelivery(all: Map<string, Stay[]>): DeliveryFigure | null 
   return out.target || out.all ? out : null;
 }
 
-// ---- NixOS stable ----------------------------------------------------------
-
-/** NixOS stable at the tip. Two separate things: whether the snapshot has
- * main's pins (`current`; versions, files and unavailable markers), and
- * whether stable builds pass (`builds`, from the open stable-broken issue
- * in the live reads; null without them). An up-to-date snapshot can still
- * fail to build, and a snapshot behind main can build fine.
- *
- * The NixOS release; where the snapshot differs, the snapshot's version and
- * main's of each package (stable null: not in the snapshot; the same
- * version on both sides: main has a newer build of it, or, with `marker`,
- * the same files and only one side marks it unavailable); the snapshot's
- * unavailable packages; and the open stable-behind and stable-broken
- * issues, from the live reads. */
-export interface StableView {
-  channel: string | null;
-  current: boolean;
-  differing: { name: string; stable: string | null; main: string; marker?: "main" | "stable" }[];
-  unavailable: string[];
-  issue: number | null;
-  broken: number | null;
-  builds: "ok" | "broken" | null;
-}
-export function stableView(h: History, issues: OpenIssue[] | null = null): StableView {
-  const differing: StableView["differing"] = [], unavailable: string[] = [];
-  for (const pin of pinsOf(h)) {
-    const stable = h.tree.get(`versions/stable/${pin.repo}.json`);
-    for (const [pkg, assets] of Object.entries(pin.packages)) {
-      const s = isPin(stable) ? stable.packages[pkg] : undefined;
-      const marked = (p: Pin) => !!p.unavailable?.packages.includes(pkg);
-      if (!s || !isPin(stable)) differing.push({ name: pkg, stable: null, main: pin.version });
-      else if (stable.version !== pin.version || JSON.stringify(s) !== JSON.stringify(assets)) differing.push({ name: pkg, stable: stable.version, main: pin.version });
-      else if (marked(pin) !== marked(stable)) differing.push({ name: pkg, stable: stable.version, main: pin.version, marker: marked(pin) ? "main" : "stable" });
-      if (isPin(stable) && stable.unavailable?.packages.includes(pkg)) unavailable.push(pkg);
-    }
-  }
-  const channel = h.tree.get("versions/nixpkgs-stable.json")?.channel;
-  const find = (kind: string) => issues?.filter((i) => i.kind === kind).sort((a, b) => a.number - b.number)[0]?.number ?? null;
-  const broken = find("stable-broken");
-  return { channel: typeof channel === "string" ? channel : null, current: differing.length === 0, differing, unavailable, issue: find("stable-behind"), broken,
-    builds: issues === null ? null : broken === null ? "ok" : "broken" };
-}
-
 // ---- Output --------------------------------------------------------------
 
 export function badge(row: Row): { schemaVersion: 1; label: string; message: string; color: string } {
@@ -449,10 +406,9 @@ export function build(out: string, h: History, repo = REPO, reads: LiveReads | n
   // `now` only decides which watcher keys are fresh enough to use; nothing
   // written depends on it otherwise.
   const live = reads ? liveView(pinsOf(h), reads.health, reads.runs, reads.issues, repo, now) : null;
-  const stable = stableView(h, reads?.issues ?? null);
-  const base = { packages: list, live, stable, delivery: medianDelivery(all) };
+  const base = { packages: list, live, delivery: medianDelivery(all) };
   const id = dataId(base);
-  const files: Record<string, string | Buffer> = { "index.html": html(list, repo, live, id, stable, base.delivery, demo) };
+  const files: Record<string, string | Buffer> = { "index.html": html(list, repo, live, id, base.delivery, demo) };
   // The link preview's image, from this checkout like the page's code
   // (scripts/social-card.sh renders it); a demo has no preview.
   if (!demo) files[PREVIEW.image] = readFileSync(new URL("../docs/social-card.png", import.meta.url));
@@ -478,13 +434,9 @@ export function build(out: string, h: History, repo = REPO, reads: LiveReads | n
  * the site: no, and the run fails, so a passing outage doesn't flip the
  * site to the plain view and back (the site's `live.checked` ages into its
  * out-of-date note). Before the watcher exists no live reads are expected. */
-export function decide(built: { digest: string; packages: Row[]; stable?: StableView; delivery?: unknown }, site: any, liveFailed: boolean): { deploy: boolean; fail: boolean } {
+export function decide(built: { digest: string; packages: Row[]; delivery?: unknown }, site: any, liveFailed: boolean): { deploy: boolean; fail: boolean } {
   if (!site || typeof site !== "object") return { deploy: true, fail: false };
-  // The stable snapshot's issue numbers and build state come from the live
-  // reads, so an outage alone can't move them: only what git says is
-  // compared (the NixOS release, the snapshot against main's pins).
-  const pinned = (s: any) => JSON.stringify({ packages: s?.packages, channel: s?.stable?.channel, current: s?.stable?.current, differing: s?.stable?.differing,
-    unavailable: s?.stable?.unavailable, delivery: s?.delivery });
+  const pinned = (s: any) => JSON.stringify({ packages: s?.packages, delivery: s?.delivery });
   if (liveFailed && pinned(site) === pinned(built)) return { deploy: false, fail: true };
   if (site.digest === built.digest) return { deploy: false, fail: false };
   return { deploy: true, fail: false };

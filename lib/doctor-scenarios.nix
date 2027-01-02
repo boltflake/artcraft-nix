@@ -3,6 +3,7 @@
 # stub commands on PATH (flatpak, dbus-send, zenity, gsettings), and the
 # copies of an app it needs; then checks the exit status and what's said.
 {
+  lib,
   runCommand,
   stdenv,
   doctor,
@@ -90,6 +91,7 @@ runCommand "doctor-scenarios" { } ''
   # A clean NixOS with artcraft-nix's PhotoCraft.
   reset
   run clean 0
+  has ${lib.escapeShellArg "artcraft-nix doctor (this build: nixpkgs ${lib.version})"}
   has "ok: photocraft: artcraft-nix's"
   has "GL drivers in /run/opengl-driver"
   has "a desktop portal answers"

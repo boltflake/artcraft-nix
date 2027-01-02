@@ -197,6 +197,10 @@ let
           modules = [
             {
               options = {
+                assertions = lib.mkOption {
+                  type = lib.types.listOf lib.types.unspecified;
+                  default = [ ];
+                };
                 home.packages = lib.mkOption {
                   type = lib.types.listOf lib.types.package;
                   default = [ ];
@@ -228,6 +232,7 @@ let
         overlays = [ plain.overlays.default ];
       };
       drv = p: p.drvPath;
+      legacy = self.legacyPackages.${system};
     in
     conditions "no-flakes" {
       "this system's packages are the flake's, at the top level" = lib.all (
@@ -239,16 +244,19 @@ let
         && plain.flake ? overlays
         && !(plain ? default)
         && drv plain.suite == drv packages.default;
-      "its NixOS module installs the apps" =
-        let
-          some = lib.findFirst available null names.desktop;
-        in
-        some != null && builtins.elem packages.${some}.drvPath (map drv nixos.environment.systemPackages);
-      "its Home Manager module installs the apps and links fonts" =
+      "its NixOS module installs the apps with no failed assertions" =
         let
           some = lib.findFirst available null names.desktop;
         in
         some != null
+        && builtins.filter (a: !a.assertion) nixos.assertions == [ ]
+        && builtins.elem packages.${some}.drvPath (map drv nixos.environment.systemPackages);
+      "its Home Manager module installs the apps and links fonts with no failed assertions" =
+        let
+          some = lib.findFirst available null names.desktop;
+        in
+        some != null
+        && builtins.filter (a: !a.assertion) hm.assertions == [ ]
         && builtins.elem packages.${some}.drvPath (map drv hm.home.packages)
         && hm.xdg.dataFile ? "fonts/artcraft-nix";
       "its overlay works" = drv overlaid.artcraft-nix.gridcraft == drv packages.gridcraft;
@@ -260,9 +268,12 @@ let
         && plain.flake.apps.${system}.artcraft-studio.program == self.apps.${system}.artcraft-studio.program
         && plain.flake.apps.${system}.doctor.program == self.apps.${system}.doctor.program
         && plain.flake.apps.${system}.init.program == self.apps.${system}.init.program;
-      "its stable set has the flake's stable names, and none elsewhere" =
-        builtins.attrNames plain.stable == builtins.attrNames self.legacyPackages.${system}.stable
-        && (import ../default.nix { system = "x86_64-darwin"; }).stable == { };
+      "retired stable outputs are absent from flake and default.nix" =
+        !(legacy ? stable)
+        && !(legacy.ci ? stableNext)
+        && !(legacy.ci ? stableChecks)
+        && !(legacy.ci ? stableNextChecks)
+        && !(plain ? stable);
     } "";
 
   # Every runnable package, Craft App `-cli`, `doctor`, `init` and `default`
@@ -1202,8 +1213,8 @@ let
         touch $out
       '';
 
-  # The scripts, tests and workflows, without the snapshot (only the stable
-  # checks read it, so moving it changes no other check).
+  # The scripts, tests, pins, and workflows copied into the sandbox for the
+  # Node/TS and CI checks.
   sources = runCommand "artcraft-nix-sources" { } ''
     mkdir -p $out
     cp -r ${../shared} $out/shared
@@ -1217,19 +1228,16 @@ let
     cp ${../LICENSE} $out/LICENSE
     # All docs (guides, status-demo.html, social-card.png, SVGs).
     cp -r ${../docs} $out/docs
-    cp -r ${
-      builtins.path {
-        name = "versions";
-        path = ../versions;
-        filter = path: _: baseNameOf path != "stable";
-      }
-    } $out/versions
+    cp -r ${../versions} $out/versions
     mkdir $out/.github && cp -r ${../.github/workflows} $out/.github/workflows
     cp -r ${../.github/actions} $out/.github/actions
     cp ${../.github/zizmor.yml} $out/.github/zizmor.yml
     cp ${../.github/actionlint.yaml} $out/.github/actionlint.yaml
     cp ${../.github/dependabot.yml} $out/.github/dependabot.yml
-    mkdir $out/lib && cp ${./checks.nix} $out/lib/checks.nix && cp ${./package-checks.nix} $out/lib/package-checks.nix
+    mkdir $out/lib \
+      && cp ${./checks.nix} $out/lib/checks.nix \
+      && cp ${./package-checks.nix} $out/lib/package-checks.nix \
+      && cp ${./compatibility.nix} $out/lib/compatibility.nix
     cp ${../package.json} $out/package.json
     cp ${../tsconfig.json} $out/tsconfig.json
   '';
@@ -1296,9 +1304,7 @@ let
   '';
 
   # Every pin matches shared/sources.ts, and every URL names its version
-  # (scripts/check-pins.ts). Not the stable snapshot: no default check reads
-  # it, so moving it changes none (publish relies on that); the stable
-  # suites build its pins.
+  # (scripts/check-pins.ts).
   pins = runCommand "pins" { nativeBuildInputs = [ nodejs_26 ]; } ''
     cp -r ${sources}/. . && chmod -R u+w .
     node scripts/check-pins.ts versions

@@ -7,9 +7,15 @@ archives before the package landed.
 `dlopen` library resolves), `<app>-smoke` (the readiness signal) and
 `as-shipped`.
 
-Status: ✅ built, version-checked and smoke-tested in CI on both x86_64 and
-aarch64 (in the Nix sandbox). Per-package measurements below are from the
-2026-11-22 baseline, except where noted (StencilCraft: 2027-01-03).
+Status: ✅ pinned direct-package CI builds, version-checks and smoke-tests
+every package on both `x86_64-linux` and `aarch64-linux` (in the Nix sandbox)
+against this flake's pinned `nixos-unstable` input on every branch CI run
+and every update run with a candidate. Separately, `.github/workflows/tooling.yml`
+runs a weekly read-only compatibility evaluation against the current NixOS
+stable branch (`nixos-26.11`) to catch evaluation or packaging drift for
+module/overlay users building against stable `pkgs` (without maintaining a
+`versions/stable/` snapshot or gating `main`). Per-package measurements below
+are from the 2026-11-22 baseline, except where noted (StencilCraft: 2027-01-03).
 
 Checked against upstream's releases on 2026-11-22 (StencilCraft on
 2027-01-03). All packaged archives are signed the same way: `SHA256SUMS.txt`
@@ -28,7 +34,7 @@ exactly one entry in the manifest, equal to GitHub's digest.
 - **Common `dlopen` set** (`dlopen.common` in `pkgs/apps.nix`): wayland (`libwayland-client.so.0`, `libwayland-egl.so.1`), libxkbcommon (`libxkbcommon.so.0`, `libxkbcommon-x11.so.0`), libx11 (`libX11.so.6`, `libX11-xcb.so.1`), libxcb, libxcursor, libxi, libxrender, libglvnd (`libEGL.so.1`, `libGL.so.1`), vulkan-loader, dbus. NVIDIA's CUDA and NVENC libraries (FilmCraft) are found in `/run/opengl-driver/lib`, added to the RPATH.
 - **Version probe:** `<bin> --version` for the app and its `-cli`, with no display.
 - **Smoke:** under Xvfb with Mesa's software renderer in the Nix sandbox, started with `APPIMAGE` set: the real program's environment has no `APPIMAGE` and has `CRAFT_UPDATE_MANAGED_BY=Nix` (read from `/proc/<pid>/environ` after the wrapper's exec), a window of the app's WM class maps and stays up 5 s, and the screen isn't blank (≥ 64 colours). No golden image.
-- **Ways the smoke differs from what users run:** Mesa's drivers are set by path (users': `/run/opengl-driver`); no D-Bus system bus, sound card or network (update checks fail and are logged); the forced-GL smoke sets `LD_LIBRARY_PATH=${mesa}/lib` and `__GLX_VENDOR_LIBRARY_NAME=mesa` for glvnd, which users don't need.
+- **Smoke driver paths vs host graphics behavior:** In CI smokes, Mesa's software renderer (`llvmpipe` / `lavapipe`) is wired explicitly by store path inside the Nix sandbox; there is no host `/run/opengl-driver`, D-Bus system bus, sound card or network (update checks fail and are logged), and the forced-GL smoke sets `LD_LIBRARY_PATH=${mesa}/lib` and `__GLX_VENDOR_LIBRARY_NAME=mesa` for glvnd, which users don't need. On a real host, the apps load GL and Vulkan drivers from `/run/opengl-driver` on NixOS (or through `nixGL` on other Linux distributions). The NixOS/Home Manager modules and overlay build against the caller's `pkgs` by default, whereas direct flake packages (`packages.<system>.*`) use the flake's pinned `nixos-unstable` libraries; on hosts with custom `hardware.graphics.package`, proprietary GPU drivers, a Home Manager `nixpkgs` separate from the host system, or non-NixOS drivers, runtime graphics compatibility depends on the host driver stack rather than nixpkgs alignment alone.
 - **Update check:** each app's updater (craft-libs `self_update.rs`) counts `/nix` as owned by a package manager; the prompt offers only Download (a browser), What's new and Later. The wrapper unsets an inherited `APPIMAGE`, the one path to an install.
 
 ## photocraft: ✅ x86_64 · ✅ aarch64 · pin [versions/photocraft.json](../versions/photocraft.json)

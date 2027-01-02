@@ -25,10 +25,8 @@
 //                       and the download host); `available` when not
 //   resolve-failed      the repository couldn't be read or a download
 //                       didn't work (a retry, never a hold); `probed` when a
-//                       read that has no `pass` worked (no eligible release,
-//                       the NixOS channels, the stable snapshot's downloads)
+//                       read that has no `pass` worked (no eligible release)
 //   on-main / waiting / bump-waiting   the nixpkgs bump (as in t3code-nix)
-//   stable-*            NixOS stable's pin and snapshot (see stableChecks)
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -47,7 +45,7 @@ import {
 
 export interface Observation {
   kind: string;
-  /** The repository (or "nixpkgs", "nixpkgs-stable"), or null for run-wide. */
+  /** The repository (or "nixpkgs"), or null for run-wide. */
   repo: string | null;
   version: string | null;
   detail: string;
@@ -56,14 +54,8 @@ export interface Observation {
   /** A downgrade's move: the pulled version and where main goes. */
   from?: string;
   to?: string;
-  /** A scope within the repository (a system, or "stable" for the NixOS
-   * stable snapshot's pins). */
+  /** A scope within the repository (e.g. a system). */
   channel?: string | null;
-  /** `published` only: the landed tree's NixOS-stable inputs (snapshot,
-   * markers, nixpkgs-stable) differ from main's before it. */
-  stableChanged?: boolean;
-  /** `published` only: the landing moved the NixOS-stable snapshot. */
-  snapshotMoved?: boolean;
 }
 export const obs = (kind: string, repo: string | null, version: string | null = null, detail = "", extra: Partial<Observation> = {}): Observation =>
   ({ kind, repo, version, detail, ...extra });
@@ -81,12 +73,9 @@ export class Report {
   changed: Change[] = [];
   observations: Observation[] = [];
   pins = new Map<string, Pin>();
-  /** Each repository's releases as read this run (stableChecks reuses them). */
+  /** Repositories whose releases were read this run (for `probed`). */
   listings = new Map<string, Release[]>();
-  /** The stable snapshot's changed pins (marker-only), by repository. */
-  stablePins = new Map<string, Pin>();
-  /** The nixpkgs moves' one absolute deadline this run (ms since the epoch),
-   * set by the first of them: they share one budget. */
+  /** The nixpkgs bump's absolute deadline this run (ms since the epoch). */
   bumpDeadline: number | null = null;
   constructor(now: Date) {
     this.checkedAt = now.toISOString();
@@ -420,9 +409,9 @@ export interface LockHistory {
   releaseSince: number | null;
 }
 export const history = {
-  read(dir = ROOT, file = "flake.lock"): LockHistory {
+  read(dir = ROOT): LockHistory {
     const g = (...args: string[]) => tryRun("git", ["-C", dir, ...args]);
-    const last = g("log", "-1", "--format=%H %ct", "HEAD", "--", file);
+    const last = g("log", "-1", "--format=%H %ct", "HEAD", "--", "flake.lock");
     if (last.status !== 0) throw new Failed(`git log: ${last.stderr}`);
     const [sha, ct] = last.stdout.split(" ");
     const since = g("log", "--reverse", "--format=%ct", "--grep=^Artcraft-Release: ", sha ? `${sha}..HEAD` : "HEAD");
@@ -444,7 +433,7 @@ export function bumpDue(h: LockHistory, now: Date): string | null {
  * release's critical path), the full budget otherwise. */
 export const bumpBudget = (report: Report) =>
   // A held release this run will retry counts as an app release too.
-  report.changed.some((c) => c.repo !== "nixpkgs" && c.repo !== STABLE_PIN) || report.observations.some((o) => o.kind === "held")
+  report.changed.some((c) => c.repo !== "nixpkgs") || report.observations.some((o) => o.kind === "held")
     ? { budget: RELEASE_RUN_BUMP_MS, min: RELEASE_RUN_MIN_BUMP_MS }
     : { budget: BUMP_BUDGET_MS, min: MIN_BUMP_MS };
 
@@ -489,8 +478,8 @@ export const bumper = {
   },
 };
 
-/** What's left of the moves' shared budget: one absolute deadline, set at
- * the first ask (the bump budget from then, within the run's own). */
+/** What's left of the bump's budget: one absolute deadline, set at the
+ * first ask (the bump budget from then, within the run's own). */
 export function bumpLeft(report: Report, clock: () => number, startedAt: number, runBudgetMs: number): number {
   if (report.bumpDeadline === null) report.bumpDeadline = clock() + bumpBudget(report).budget;
   return Math.min(report.bumpDeadline - clock(), startedAt + runBudgetMs - clock());
@@ -528,178 +517,6 @@ export async function maybeBump(report: Report, held: Set<string>, now: Date, h:
   }
 }
 
-// NixOS stable: the pin follows the current NixOS release once it's out of
-// beta, and the snapshot's downloads are probed (stable-unfetchable).
-export const STABLE_PIN = "nixpkgs-stable";
-const CHANNELS = "https://channels.nixos.org";
-/** How the stable pin's move reaches the outside; tests replace it. */
-export const stableIo = {
-  /** Is the release channel out (its redirect target has no "beta")? */
-  async released(channel: string, timeoutMs = 30_000): Promise<boolean> {
-    let res: Response;
-    try {
-      res = await fetch(`${CHANNELS}/${channel}`, { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
-    } catch (e: any) { throw new Transient(`${channel}: ${e?.message ?? e}`); }
-    if (res.status === 404) return false;
-    const to = res.headers.get("location");
-    if (res.status < 300 || res.status >= 400 || !to) throw new Transient(`${channel}: HTTP ${res.status} without a redirect`);
-    const name = URL.parse(to, `${CHANNELS}/${channel}`)?.pathname.split("/").filter(Boolean).at(-1);
-    // Before a release: 26.11beta123, and in the past 20.03beta-410, 20.09alpha122 and 18.03pre131170.
-    const release = /^(nixos-\d{2}\.\d{2})(\.|(?:alpha|beta|pre)-?)\d+\.[0-9a-f]+$/i.exec(name ?? "");
-    if (!release || release[1] !== channel) throw new Transient(`${channel}: no release name for it in the redirect to ${to.slice(0, 200)}`);
-    return release[2] === ".";
-  },
-  async rev(channel: string, timeoutMs = 30_000): Promise<string> {
-    let text: string;
-    try {
-      const res = await fetch(`${CHANNELS}/${channel}/git-revision`, { signal: AbortSignal.timeout(timeoutMs) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      text = (await res.text()).trim();
-    } catch (e: any) { throw new Transient(`${channel}: git-revision: ${e?.message ?? e}`); }
-    if (!/^[0-9a-f]{40}$/.test(text)) throw new Failed(`${channel}: git-revision is ${JSON.stringify(text.slice(0, 60))}`);
-    return text;
-  },
-  prefetch(rev: string, timeout: number): string {
-    const out = run("nix", ["flake", "prefetch", "--json", `https://github.com/NixOS/nixpkgs/archive/${rev}.tar.gz`], { cwd: ROOT, timeout });
-    const hash = JSON.parse(out)?.hash;
-    if (typeof hash !== "string" || !hash.startsWith("sha256-")) throw new Failed(`nix flake prefetch gave no hash for ${rev}`);
-    return hash;
-  },
-  /** The cache check for a move: the stable set at the current pin against
-   * the stable set at the proposed one (the pin file swapped in, and put
-   * back unless the move is offered). */
-  async check(dir: string, budget: Budget, pin: object) {
-    const path = join(dir, "versions", `${STABLE_PIN}.json`);
-    const before = readFileSync(path, "utf8");
-    const base = allTops(dir, budget, "stable");
-    writeFileSync(path, `${JSON.stringify(pin, null, 2)}\n`);
-    try {
-      const v = await compare(base, allTops(dir, budget, "stable"), null, undefined, budget);
-      if (budget.over) return { missing: [], unknown: ["the cache check ran past its budget"] };
-      return v;
-    } finally {
-      writeFileSync(path, before);
-    }
-  },
-};
-/** The newest released stable channel, from `start` on. */
-export async function newestStable(start: string, i = stableIo, budget: Budget | null = null): Promise<string> {
-  let channel = start;
-  for (let k = 0; k < 4; k++) {
-    const next = nextRelease(channel);
-    if (!(await i.released(next, budget ? budget.left(30_000) : 30_000))) break;
-    channel = next;
-  }
-  return channel;
-}
-/** Move versions/nixpkgs-stable.json, as in t3code-nix's maybeBumpStable:
- * at once to a newer NixOS release once it's out of beta; within its
- * release, by the nixpkgs bump's due rule counted from its own file; only
- * once the stable set needs nothing cache.nixos.org lacks. Its own input
- * (held by its revision, like nixpkgs). Reports `on-main` for main's
- * revision and `waiting` when it declines a move; `bump-waiting` after 14
- * days. */
-export async function maybeBumpStable(report: Report, held: Set<string>, now: Date, clock = Date.now, startedAt = clock(),
-  runBudgetMs = 20 * 60_000, i = stableIo, dir = ROOT, h: LockHistory = history.read(dir, `versions/${STABLE_PIN}.json`), retry = false): Promise<void> {
-  const path = join(dir, "versions", `${STABLE_PIN}.json`);
-  if (!existsSync(path)) return;
-  const cur = JSON.parse(readFileSync(path, "utf8"));
-  report.observe(obs("on-main", STABLE_PIN, cur.rev));
-  const waiting = (to: string | null, why: string, cache = false) => {
-    report.observe(obs("waiting", STABLE_PIN, to, why));
-    if (cache && (h.lockChangedAt === null || now.getTime() - h.lockChangedAt > BUMP_ISSUE_MS)) {
-      report.observe(obs("bump-waiting", STABLE_PIN, cur.rev, `versions/${STABLE_PIN}.json hasn't changed on main for more than 14 days, and the move waits: ${why.split("\n")[0]}`));
-    }
-  };
-  const { min } = bumpBudget(report);
-  // The deadline the nixpkgs bump set, so the two share one.
-  const left = bumpLeft(report, clock, startedAt, runBudgetMs);
-  if (left < min) return waiting(null, "not enough time left in this run to look for a move");
-  const budget = new Budget(left, clock);
-  let channel: string, rev: string;
-  try {
-    channel = await newestStable(cur.channel, i, budget);
-    rev = await i.rev(channel, budget.left(30_000));
-  } catch (e: any) {
-    return report.observe(obs("resolve-failed", STABLE_PIN, null, `couldn't read the NixOS channels: ${e.message}`));
-  }
-  report.observe(obs("probed", STABLE_PIN, rev));
-  if (rev === cur.rev && channel === cur.channel) return;
-  const why = channel !== cur.channel ? `NixOS ${channel.replace("nixos-", "")} is out` : bumpDue(h, now)?.replace("nixpkgs bump", "nixpkgs-stable move");
-  if (!why) return waiting(rev, `${channel} moved; a move isn't due yet`);
-  if (!retry && held.has(holdKey(STABLE_PIN, rev))) return report.observe(obs("held", STABLE_PIN, rev, "an open issue holds this revision", { fingerprint: rev }));
-  try {
-    const narHash = i.prefetch(rev, budget.left(3 * 60_000));
-    const pin = { name: STABLE_PIN, channel, rev, narHash };
-    const verdict = await i.check(dir, budget, pin);
-    if (verdict.missing.length || verdict.unknown.length) {
-      const lines = [...verdict.missing.slice(0, 30).map((m: string) => `not on cache.nixos.org yet: ${m}`), ...verdict.unknown.map((u: string) => `couldn't check: ${u}`)];
-      return waiting(rev, [`move due (${why}) waits for the cache`, ...lines].join("\n"), true);
-    }
-    writeFileSync(path, `${JSON.stringify(pin, null, 2)}\n`);
-    report.change({ repo: STABLE_PIN, from: cur.rev, to: rev, why });
-  } catch (e: any) {
-    return waiting(rev, `couldn't check the move: ${String(e?.message ?? e).split("\n").slice(-3).join(" ")}`, true);
-  }
-}
-export function nextRelease(channel: string): string {
-  const m = /^nixos-(\d\d)\.(05|11)$/.exec(channel);
-  if (!m) throw new Error(`not a NixOS release channel: ${channel}`);
-  return m[2] === "05" ? `nixos-${m[1]}.11` : `nixos-${String(Number(m[1]) + 1).padStart(2, "0")}.05`;
-}
-/** The newest release whose month has come (it may still be in beta). */
-export function latestRelease(now: Date): string {
-  const yy = now.getUTCFullYear() % 100, month = now.getUTCMonth() + 1;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return month >= 11 ? `nixos-${pad(yy)}.11` : month >= 5 ? `nixos-${pad(yy)}.05` : `nixos-${pad(yy - 1)}.11`;
-}
-/** The NixOS-stable snapshot's own downloads, each snapshot pin probed
- * on its own. A deleted asset gets a marker in versions/stable/<repo>.json,
- * a marker-only change tested like any other (candidate.ts allows it), and
- * an `unavailable` issue scoped to the snapshot (channel "stable"); the
- * assets confirmed back clear it. Pins equal to main's reuse this run's
- * listing. `stable-unfetchable` sums it up for the whole snapshot. */
-export async function stableChecks(report: Report, i: Io = io, dir = join(VERSIONS, "stable")): Promise<void> {
-  const gone: string[] = [];
-  let unknown = false;
-  for (const source of SOURCES) {
-    const pin = currentPin(source.repo, dir);
-    if (!pin) continue;
-    let state;
-    try {
-      state = await assetsNow(source, pin, report.listings.get(source.repo) ?? [], i);
-    } catch (e: any) {
-      unknown = true;
-      report.observe(obs("resolve-failed", source.repo, pin.version, `couldn't probe the stable snapshot's downloads: ${e.message}`, { channel: "stable" }));
-      continue;
-    }
-    report.observe(obs("probed", source.repo, pin.version, "", { channel: "stable" }));
-    const had = pin.unavailable?.packages ?? [];
-    if (state.gone.length) {
-      gone.push(...state.gone.map((p) => `${p} ${pin.version}`));
-      const since = pin.unavailable?.since ?? report.checkedAt;
-      report.observe(obs("unavailable", source.repo, pin.version, `the NixOS-stable snapshot's ${state.marked.join(", ")} ${pin.version}: upstream's files are deleted or replaced (since ${since})`, { channel: "stable" }));
-      if (state.marked.join() !== had.join()) {
-        report.stablePins.set(source.repo, { ...pin, unavailable: { since, issue: pin.unavailable?.issue ?? null, packages: state.marked } });
-      }
-    } else {
-      if (!had.length && state.allPresent) report.observe(obs("available", source.repo, pin.version, "", { channel: "stable" }));
-      // A replaced file isn't fetchable at its pinned hash: no claim either
-      // way (marked or not).
-      if (!state.allPresent) unknown = true;
-      if (state.marked.length && state.marked.join() !== had.join()) {
-        report.observe(obs("unavailable", source.repo, pin.version, `the NixOS-stable snapshot's ${state.marked.join(", ")} ${pin.version}: upstream's files are deleted or replaced (since ${pin.unavailable!.since})`, { channel: "stable" }));
-        report.stablePins.set(source.repo, { ...pin, unavailable: { ...pin.unavailable!, packages: state.marked } });
-      } else if (had.length && !state.marked.length) {
-        const { unavailable: _, ...rest } = pin;
-        report.stablePins.set(source.repo, rest as Pin);
-      }
-    }
-  }
-  if (gone.length) report.observe(obs("stable-unfetchable", null, null, `the stable snapshot's downloads are gone: ${gone.join(", ")}`));
-  else if (!unknown) report.observe(obs("fetchable", null, null));
-}
-
 async function resolveAll(report: Report, sources: Source[], held: Set<string>, retry: boolean, now: Date, i: Io, waits: { repo: string; version: string }[] = []) {
   // In order: the output is deterministic and errors stay attributable.
   for (const s of sources) await resolveRepo(report, s, held, retry, now, i, currentPin(s.repo), waits.filter((w) => w.repo === s.repo).map((w) => w.version));
@@ -720,38 +537,33 @@ export async function main(argv: string[], i: Io = io, clock = Date.now): Promis
   const held = new Set(holds.map((h) => holdKey(h.repo, h.fingerprint)));
 
   const report = new Report(now);
-  // The moves' files as they are now (local edits included): without
-  // --write they're put back exactly so.
-  const moveFiles = [join(ROOT, "flake.lock"), join(VERSIONS, `${STABLE_PIN}.json`)];
-  const before = new Map(moveFiles.filter((f) => existsSync(f)).map((f) => [f, readFileSync(f, "utf8")]));
+  // flake.lock as it is now (local edits included): without --write it's
+  // put back exactly so.
+  const lockPath = join(ROOT, "flake.lock");
+  const lockBefore = existsSync(lockPath) ? readFileSync(lockPath, "utf8") : null;
   await resolveAll(report, sources, held, false, now, i, waits);
   if (!only && !values["no-bump"]) {
     await maybeBump(report, held, now, history.read(), clock, startedAt);
-    await maybeBumpStable(report, held, now, clock, startedAt);
   }
-  const retry = retryRepos(report, report.changed.some((c) => c.repo === "nixpkgs" || c.repo === STABLE_PIN));
+  const retry = retryRepos(report, report.changed.some((c) => c.repo === "nixpkgs"));
   if (retry.size) {
     report.forget(retry);
     await resolveAll(report, sources.filter((s) => retry.has(s.repo)), held, true, now, i, waits);
   }
-  // A held nixpkgs or nixpkgs-stable revision gets the same idle retry: in a
-  // run with nothing else new, it's offered once more despite its hold.
+  // A held nixpkgs revision gets the same idle retry: in a run with nothing
+  // else new, it's offered once more despite its hold.
   if (!only && !values["no-bump"] && !report.changed.length) {
-    const heldMoves = new Set(report.observations.filter((o) => o.kind === "held" && (o.repo === "nixpkgs" || o.repo === STABLE_PIN)).map((o) => o.repo!));
-    if (heldMoves.size) {
-      report.forget(heldMoves);
-      if (heldMoves.has("nixpkgs")) await maybeBump(report, held, now, history.read(), clock, startedAt, undefined, true);
-      if (heldMoves.has(STABLE_PIN)) await maybeBumpStable(report, held, now, clock, startedAt, undefined, undefined, undefined, undefined, true);
+    if (report.observations.some((o) => o.kind === "held" && o.repo === "nixpkgs")) {
+      report.forget(new Set(["nixpkgs"]));
+      await maybeBump(report, held, now, history.read(), clock, startedAt, undefined, true);
     }
   }
-  if (!only) await stableChecks(report, i);
 
   if (values.write) {
     for (const [repo, pin] of report.pins) writeJson(join(VERSIONS, `${repo}.json`), pin);
-    for (const [repo, pin] of report.stablePins) writeJson(join(VERSIONS, "stable", `${repo}.json`), pin);
-  } else {
-    // Without --write the moves' files are put back as they were.
-    for (const [f, text] of before) if (readFileSync(f, "utf8") !== text) writeFileSync(f, text);
+  } else if (lockBefore !== null && readFileSync(lockPath, "utf8") !== lockBefore) {
+    // Without --write flake.lock is put back as it was.
+    writeFileSync(lockPath, lockBefore);
   }
   const text = JSON.stringify(report, null, 2);
   if (values.out) writeFileSync(values.out, text + "\n");

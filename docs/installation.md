@@ -72,8 +72,6 @@ in
   and the rest; `suite` is every desktop app and Studio together. Another
   machine type's: `{ system = "aarch64-linux"; }` in the `{ }`.
 - `artcraft-nix.flake` has every flake output (including `apps`).
-- `artcraft-nix.stable` is the [NixOS stable](../README.md#nixos-stable)
-  package set for the selected system.
 - For a fixed set of versions, use a release's tarball
   (`…/archive/2026.11.22.1.tar.gz`) or a commit's (see
   [Pinning and rolling back](updates.md#pinning-and-rolling-back)).
@@ -84,7 +82,7 @@ Import `homeManagerModules.default` (or `homeManagerModules.artcraft`) and
 enable `programs.artcraft`:
 
 ```nix
-{ inputs, ... }:
+{ inputs, pkgs, ... }:
 {
   imports = [ inputs.artcraft-nix.homeManagerModules.default ];
 
@@ -94,7 +92,7 @@ enable `programs.artcraft`:
     # Optional: uncomment what you need
     # apps = [ "photocraft" "pdfcraft" ]; # install only these (companions too: "pdfcraft-cli", "figcraft-server")
     # excludeApps = [ "artcraft-studio" ];# or leave some out
-    # nixpkgs = "stable";                 # NixOS stable's libraries (default: unstable)
+    # packages = inputs.artcraft-nix.packages.${pkgs.stdenv.hostPlatform.system}; # pinned builds instead of your nixpkgs
   };
 }
 ```

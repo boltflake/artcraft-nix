@@ -4,12 +4,9 @@
 // holds a release, and its result reaches the issues job even when extraction
 // fails.
 //
-//   node scripts/studio-hosts.ts TARBALL [SCOPE[,SCOPE...] [VERSION]]
+//   node scripts/studio-hosts.ts TARBALL [VERSION]
 //
-// SCOPE is default (the default), stable, or a comma-separated list such as
-// default,stable (extracting index.html once and emitting observations for
-// each scope); VERSION, the pin's version, goes into the observations (none
-// when left out).
+// VERSION, the pin's version, goes into the observations (none when left out).
 //
 // How: Studio is a Tauri app, which embeds its web
 // assets Brotli-compressed in a table of (path, bytes) slices. In the PIE
@@ -22,12 +19,12 @@
 // CSP's hosts from the source; the JavaScript bundles name some 45 hosts,
 // mostly documentation links, and aren't compared.
 //
-// Prints {observations}, each with the pin's version: `studio-hosts` for
-// each host not in the list (key: the host and the scope); `studio-hosts-ok`
-// for every host the list records, whether or not this binary still names
-// it, so recording a host closes its issue even if Studio has dropped it
-// since; and for the extraction itself (`(extraction)`), studio-hosts on
-// failure, studio-hosts-ok on success.
+// Prints {observations}, each with the pin's version and channel: null:
+// `studio-hosts` for each host not in the list; `studio-hosts-ok` for every
+// host the list records, whether or not this binary still names it, so
+// recording a host closes its issue even if Studio has dropped it since; and
+// for the extraction itself (`(extraction)`), studio-hosts on failure,
+// studio-hosts-ok on success.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -83,38 +80,27 @@ export function listed(host: string, list: { host: string }[]): boolean {
   return list.some((e) => e.host === host || (e.host.startsWith("*.") && host.endsWith(e.host.slice(1))));
 }
 
-export function compare(found: string[] | null, scope: string, list: { host: string }[], error = "", version: string | null = null): Observation[] {
-  const o = (kind: string, host: string, detail = ""): Observation => ({ kind, repo: host, version, detail, channel: scope });
+export function compare(found: string[] | null, list: { host: string }[], error = "", version: string | null = null): Observation[] {
+  const o = (kind: string, host: string, detail = ""): Observation => ({ kind, repo: host, version, detail, channel: null });
   // Recorded hosts close their findings on the list alone.
   const ok = list.map((e) => o("studio-hosts-ok", e.host));
-  if (!found) return [o("studio-hosts", "(extraction)", `couldn't extract Studio's hosts from the ${scope} pin${version ? ` (${version})` : ""}: ${error}`), ...ok];
+  if (!found) return [o("studio-hosts", "(extraction)", `couldn't extract Studio's hosts${version ? ` (${version})` : ""}: ${error}`), ...ok];
   return [
     o("studio-hosts-ok", "(extraction)"),
     ...ok,
     ...found.filter((h) => !listed(h, list)).map((h) =>
-      o("studio-hosts", h, `Studio's page (index.html, ${scope} pin${version ? `, ${version}` : ""}) names ${h}, which shared/studio-hosts.json doesn't list. A finding to review, not proof of use: add it as \`disclosed\` after looking; marking it \`blocked\` changes what the option blocks.`)),
+      o("studio-hosts", h, `Studio's page (index.html${version ? `, ${version}` : ""}) names ${h}, which shared/studio-hosts.json doesn't list. A finding to review, not proof of use: add it as \`disclosed\` after looking; marking it \`blocked\` changes what the option blocks.`)),
   ];
 }
 
-export function parseScopes(raw: string): string[] {
-  const scopes = raw.split(",").map((s) => s.trim());
-  if (scopes.some((s) => !s)) throw new Error(`invalid scope list: ${JSON.stringify(raw)}`);
-  return scopes;
-}
-
 if (import.meta.main) {
-  const [tarball, scope = "default", version = null] = process.argv.slice(2);
-  if (!tarball) {
-    console.error("usage: studio-hosts.ts TARBALL [SCOPE[,SCOPE...] [VERSION]]");
+  const argv = process.argv.slice(2);
+  if (argv.length < 1 || argv.length > 2 || !argv[0]) {
+    console.error("usage: studio-hosts.ts TARBALL [VERSION]");
     process.exit(2);
   }
-  let scopes: string[];
-  try {
-    scopes = parseScopes(scope);
-  } catch (e: any) {
-    console.error(e?.message ?? String(e));
-    process.exit(2);
-  }
+  const [tarball, rawVersion] = argv;
+  const version = rawVersion || null;
   const list = JSON.parse(readFileSync(join(ROOT, "shared", "studio-hosts.json"), "utf8")).hosts;
   let found: string[] | null = null, error = "";
   try {
@@ -125,5 +111,5 @@ if (import.meta.main) {
   } catch (e: any) {
     error = String(e?.message ?? e).slice(0, 300);
   }
-  console.log(JSON.stringify({ observations: scopes.flatMap((s) => compare(found, s, list, error, version)) }, null, 2));
+  console.log(JSON.stringify({ observations: compare(found, list, error, version) }, null, 2));
 }

@@ -101,3 +101,42 @@ jobs:
             echo '</pre>'; } >> "$GITHUB_STEP_SUMMARY"
           node scripts/ci/issues.ts "$obs"
           jq -e '.unknown == []' "$obs" > /dev/null || { echo "::error::an item couldn't be checked; see the summary"; exit 1; }
+
+  # Weekly read-only evaluation of NixOS 26.11 compatibility (lib/compatibility.nix),
+  # outside the issue-writing concurrency group.
+  compatibility:
+    if: vars.UPDATES == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            flake-registry =
+      - name: Resolve NixOS 26.11 nixpkgs
+        id: resolve
+        env:
+          NIX_CONFIG: access-tokens = github.com=${{ github.token }}
+        run: |
+          meta=$(timeout --kill-after=10 180 nix flake metadata --json --no-write-lock-file github:NixOS/nixpkgs/nixos-26.11)
+          rev=$(jq -er '.locked.rev | select(type == "string" and length > 0)' <<< "$meta")
+          src=$(jq -er '.path | select(type == "string" and startswith("/nix/store/") and (contains("\n") | not))' <<< "$meta")
+          echo "NixOS 26.11 revision $rev" >> "$GITHUB_STEP_SUMMARY"
+          echo "src=$src" >> "$GITHUB_OUTPUT"
+      - name: Evaluate NixOS 26.11 compatibility
+        env:
+          SRC: ${{ steps.resolve.outputs.src }}
+        run: |
+          res=$(timeout --kill-after=10 600 nix eval --offline --impure --json --file lib/compatibility.nix --arg nixpkgsPath "$SRC" results)
+          {
+            echo "### NixOS 26.11 compatibility"
+            echo '<pre>'
+            jq '.' <<< "$res" | jq -Rsr '@html'
+            echo '</pre>'
+          } >> "$GITHUB_STEP_SUMMARY"

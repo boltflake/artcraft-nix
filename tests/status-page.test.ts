@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import vm from "node:vm";
 import { escape, html, minifyCss, minifyJs, PREVIEW, SCRIPT, SCRIPT_HASH, siteUrl, STYLE, utc, type DemoInfo } from "../scripts/status-page.ts";
-import type { Delivery, DeliveryFigure, Row, StableView } from "../scripts/status.ts";
+import type { Delivery, DeliveryFigure, Row } from "../scripts/status.ts";
 import type { Live, PinState } from "../scripts/status-live.ts";
 
 const pub = (at: string, release: string | null = "2026.11.13.1") => ({ at, commit: "c".repeat(40), release });
@@ -26,7 +26,6 @@ const rowOf = (page: string, name: string) => page.slice(page.indexOf(`id="pkg-$
 const ok: PinState = { state: "current" };
 const fig = (target: number | null, all: number | null): DeliveryFigure => ({ since: "2026-10-14T12:00:00.000Z", until: "2026-11-13T12:00:00.000Z",
   target: target === null ? null : { median: target, count: 9 }, all: all === null ? null : { median: all, count: 12 } });
-const stableOk: StableView = { channel: "nixos-26.05", current: true, differing: [], unavailable: [], issue: null, broken: null, builds: null };
 
 test("page: nothing loaded from anywhere, the policy, the title and the mark", () => {
   const page = html([row("photocraft", { notes: "https://github.com/storytold/photocraft/releases/tag/v1.0" })], "o/r", live({ photocraft: ok }), "id1");
@@ -99,7 +98,7 @@ test("page: every title's text is also on the page, and each strip bar is in its
   const page = html([
     row("photocraft", { history: [dv("1.0", "2026-11-13T12:00:00.000Z", 480), dv("0.9", "2026-11-12T08:30:00.000Z", 3 * 3600), dv("0.8", "2026-11-10T17:05:00.000Z", 9 * 3600)] }),
     row("vectorcraft", { history: [dv("2.1", "2026-11-11T06:00:00.000Z", 600), dv("2.0", "2026-11-09T22:40:00.000Z", 7200)] }),
-  ], "o/r", live({ photocraft: { state: "testing", version: "1.1", since: "2026-11-13T11:56:00.000Z", link: "https://github.com/o/r/actions/runs/9" }, vectorcraft: ok }), "x", stableOk, fig(412, 600));
+  ], "o/r", live({ photocraft: { state: "testing", version: "1.1", since: "2026-11-13T11:56:00.000Z", link: "https://github.com/o/r/actions/runs/9" }, vectorcraft: ok }), "x", fig(412, 600));
   const body = page.slice(page.indexOf("<body>"), page.indexOf("<script>")).replace(/(<time class="rel"[^>]*>)[^<]*(<\/time>)/g, "$1$2");
   const visible = text(body.replace(/<svg[\s\S]*?<\/svg>/g, " ").replace(/<span class="sr">[^<]*<\/span>/g, " ").replace(/<(\w+)[^>]* hidden>[\s\S]*?<\/\1>/g, " "));
   const titles = [...body.matchAll(/title="([^"]*)"/g)].map((m) => m[1]);
@@ -118,13 +117,13 @@ test("page: every title's text is also on the page, and each strip bar is in its
   assert.equal(tips, 5);
 });
 
-test("page: a section per category in order, companions under their apps, new packages under Other, NixOS stable last", () => {
+test("page: a section per category in order, companions under their apps, new packages under Other", () => {
   const names = ["artcraft-studio", "figcraft-server", "pdfcraft-cli", "figcraft", "photocraft", "pdfcraft", "vectorcraft", "newcomer"];
-  const page = html(names.map((n) => row(n)), "o/r", live({}), "x", stableOk);
+  const page = html(names.map((n) => row(n)), "o/r", live({}), "x");
   const at = (n: string) => page.indexOf(`id="pkg-${n}"`);
   const head = (id: string) => page.indexOf(`<h2 id="${id}">`);
   const order = [head("photos"), at("photocraft"), head("design"), at("figcraft"), at("figcraft-server"), at("vectorcraft"), head("documents"), at("pdfcraft"), at("pdfcraft-cli"),
-    head("ai"), at("artcraft-studio"), head("other"), at("newcomer"), page.indexOf('id="nixos-stable"')];
+    head("ai"), at("artcraft-studio"), head("other"), at("newcomer")];
   assert.ok(order.every((x, i) => x >= 0 && (i === 0 || order[i - 1] < x)), JSON.stringify(order));
   for (const empty of ["video", "3d"]) assert.equal(head(empty), -1, `no ${empty} section without its packages`);
   assert.match(page, /<h2 id="design">Design and drawing <span class="count">2<\/span><\/h2>/, "companions aren't counted as apps");
@@ -132,9 +131,9 @@ test("page: a section per category in order, companions under their apps, new pa
   assert.ok(page.includes('<li class="pkg sub-pkg" id="pkg-pdfcraft-cli"') && page.includes('<li class="pkg" id="pkg-pdfcraft"'));
   assert.ok(rowOf(page, "pdfcraft-cli").includes('<h3 class="pkg-name">PdfCraft CLI</h3> <code class="attr">pdfcraft-cli</code>'));
   assert.ok(rowOf(page, "photocraft").includes('<p class="desc">Edit photos and layered PSD documents</p>'));
+  assert.ok(rowOf(page, "photocraft").includes("<dt>Released upstream</dt>") && rowOf(page, "photocraft").includes("<dt>Published on <code>main</code></dt>"));
   assert.ok(page.includes('<span class="col-ver">On <code>main</code></span>'));
-  assert.ok(page.includes('<p class="card-note stable-snapshot"><strong>Snapshot (<code>nixos-26.05</code>):</strong> current, the same pins as main.</p>'));
-  assert.ok(!page.includes("stable-builds"), "builds not known without the live reads: not said");
+  assert.doesNotMatch(page, /nixos-stable|stable-snapshot|stable-builds|NixOS stable/);
 });
 
 test("page: the headline card, with and without the live view", () => {
@@ -193,42 +192,14 @@ test("page: an unavailable package says so in its details", () => {
 
 test("page: the delivery figure: the target, met or not, and the all-releases median", () => {
   const list = [row("photocraft")];
-  const met = html(list, "o/r", null, "x", null, fig(406, 513));
+  const met = html(list, "o/r", null, "x", fig(406, 513));
   assert.ok(met.includes('<p class="figure-value">7 min</p>') && met.includes("Median delivery, last 30 days") && met.includes("within the 9 min target"));
   assert.ok(met.includes("All releases, queueing included: 9 min (12)."));
-  const over = html(list, "o/r", null, "x", null, fig(600, 700));
+  const over = html(list, "o/r", null, "x", fig(600, 700));
   assert.ok(over.includes("over the 9 min target"));
-  const onlyAll = html(list, "o/r", null, "x", null, fig(null, 700));
+  const onlyAll = html(list, "o/r", null, "x", fig(null, 700));
   assert.ok(onlyAll.includes('<p class="figure-value">12 min</p>') && onlyAll.includes("Median delivery over all releases") && !onlyAll.includes("target</span>"));
-  assert.ok(!html(list, "o/r", null, "x", null, null).includes('class="figure"'));
-});
-
-test("page: NixOS stable, behind, broken, and per row", () => {
-  const behind: StableView = { channel: "nixos-26.05", current: false, differing: [{ name: "lightcraft", stable: "0.21.0", main: "0.21.1" }, { name: "pdfcraft", stable: "0.21.1", main: "0.21.1" }],
-    unavailable: ["figcraft-server"], issue: 44, broken: 45, builds: "broken" };
-  const page = html([row("lightcraft", { version: "0.21.1" }), row("pdfcraft", { version: "0.21.1" }), row("figcraft-server")], "o/r", null, "x", behind);
-  assert.ok(page.includes('<strong>Snapshot (<code>nixos-26.05</code>):</strong> behind main: LightCraft 0.21.0, main 0.21.1; PdfCraft 0.21.1, main a newer build of it. <a href="https://github.com/o/r/issues/44">Why (#44)</a> Unavailable there: FigCraft server.</p>'));
-  assert.ok(page.includes(`<strong>Builds:</strong> failing on NixOS stable; the snapshot doesn't move until they pass. <a href="https://github.com/o/r/issues/45">Issue (#45)</a>`));
-  assert.ok(rowOf(page, "lightcraft").includes('<span class="sub">stable 0.<wbr>21.<wbr>0</span>'));
-  assert.ok(rowOf(page, "lightcraft").includes("<dt>NixOS stable</dt><dd>0.21.0, behind main</dd>"));
-  assert.ok(!rowOf(page, "pdfcraft").includes('<span class="sub">stable'), "a newer build: no tag, said in the details");
-  assert.ok(rowOf(page, "pdfcraft").includes("main a newer build of it"));
-  assert.ok(rowOf(page, "figcraft-server").includes("The same as main, unavailable there"));
-});
-
-test("page: NixOS stable's snapshot and builds are told apart: current and failing, current and passing, a marker behind", () => {
-  const list = [row("figcraft"), row("figcraft-server")];
-  const both = html(list, "o/r", null, "x", { ...stableOk, broken: 9, builds: "broken" });
-  assert.ok(both.includes("<strong>Snapshot (<code>nixos-26.05</code>):</strong> current, the same pins as main."), "an up-to-date snapshot");
-  assert.ok(both.includes("<strong>Builds:</strong> failing on NixOS stable"), "and a broken build, at once");
-  assert.ok(!both.includes("passing"));
-  const fine = html(list, "o/r", null, "x", { ...stableOk, builds: "ok" });
-  assert.ok(fine.includes("<strong>Builds:</strong> passing, no open stable failure."));
-  const marker = html(list, "o/r", null, "x", { ...stableOk, current: false, builds: "ok",
-    differing: [{ name: "figcraft-server", stable: "0.18.1", main: "0.18.1", marker: "main" }, { name: "figcraft", stable: "0.18.1", main: "0.18.1", marker: "stable" }] });
-  assert.ok(marker.includes("behind main: FigCraft server 0.18.1 unavailable on main, not yet in the snapshot; FigCraft 0.18.1 available again on main, still unavailable in the snapshot."));
-  assert.ok(rowOf(marker, "figcraft-server").includes("<dt>NixOS stable</dt><dd>0.18.1, the same files; main marks it unavailable, the snapshot not yet</dd>"));
-  assert.ok(!rowOf(marker, "figcraft-server").includes('<span class="sub">stable'), "no version tag: the versions agree");
+  assert.ok(!html(list, "o/r", null, "x", null).includes('class="figure"'));
 });
 
 test("page: a pulled pin going back, and a same-tag re-upload under test or held", () => {
@@ -261,7 +232,7 @@ test("page: a pulled pin with nothing to go back to stays", () => {
 
 test("page: a demo build says so, with its clock and its sample rows", () => {
   const demo: DemoInfo = { now: "2026-11-22T14:05:00.000Z", real: "upstream's `publishedAt`.", invented: "PhotoCraft 0.23.2.", sample: ["photocraft"] };
-  const page = html([row("photocraft"), row("pdfcraft")], "o/r", live({ photocraft: { state: "testing", version: "0.23.2" }, pdfcraft: ok }), "x", null, null, demo);
+  const page = html([row("photocraft"), row("pdfcraft")], "o/r", live({ photocraft: { state: "testing", version: "0.23.2" }, pdfcraft: ok }), "x", null, demo);
   assert.ok(page.includes('data-demo="2026-11-22T14:05:00.000Z"') && page.includes("<title>Demo: Package status · artcraft-nix</title>"));
   assert.ok(!/<meta (?:name="(?:description|twitter:)|property="og:)/.test(page), "no link preview: the demo isn't the site");
   assert.ok(page.indexOf('<section class="demo"') < page.indexOf('<section class="hero"'));

@@ -1,6 +1,6 @@
 // The status page's data (scripts/status.ts): main's history of the pins,
 // from git and from fixtures, the stays and deliveries, the speed figures,
-// NixOS stable, badges, the digest, the deploy rule and the offline build.
+// badges, the digest, the deploy rule and the offline build.
 // Run: node --test tests/*.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { badge, build, dataId, decide, digest, fixtureHistory, gitHistory, medianDelivery, readFixtures, rows, stableView, stays, TARGET_S, trailersOf, type History } from "../scripts/status.ts";
+import { badge, build, dataId, decide, digest, fixtureHistory, gitHistory, medianDelivery, readFixtures, rows, stays, TARGET_S, trailersOf, type History } from "../scripts/status.ts";
 import type { Pin } from "../scripts/lib/util.ts";
 import { CATEGORIES, PACKAGE_ORDER, TITLES } from "../scripts/lib/titles.ts";
 import { SOURCES } from "../shared/sources.ts";
@@ -100,40 +100,12 @@ test("history: a release time that is approximate, unknown or after the publish"
   for (const r of ["vectorcraft", "filmcraft", "lightcraft"]) assert.deepEqual([by[r].gap, by[r].released, badge(by[r]).color], [null, null, "lightgrey"], r);
 });
 
-test("history: NixOS stable's copies and nixpkgs-stable are never main's, but are in the tree", () => {
+test("history: nested historical files and non-pin files under versions/ are never main's, but are in the tree", () => {
   const h = hist([{ at: "2026-11-01T00:00:00Z", files: { "versions/photocraft.json": pin("photocraft", "1.0.0"), "versions/stable/photocraft.json": pin("photocraft", "0.9.0"),
     "versions/nixpkgs-stable.json": { name: "nixpkgs-stable", channel: "nixos-26.05" } } }]);
   assert.deepEqual([...stays(h).keys()], ["photocraft"]);
+  assert.deepEqual(rows(h).map((r) => [r.name, r.version]), [["photocraft", "1.0.0"]]);
   assert.equal(h.tree.size, 3);
-  assert.deepEqual(stableView(h), { channel: "nixos-26.05", current: false, differing: [{ name: "photocraft", stable: "0.9.0", main: "1.0.0" }], unavailable: [], issue: null, broken: null, builds: null });
-});
-
-test("stable: current, a newer build, a missing package, unavailable there, and its issues", () => {
-  const fig = pin("figcraft", "0.18.1", {}, ["figcraft", "figcraft-server"]);
-  const h = hist([{ at: "2026-11-01T00:00:00Z", files: {
-    "versions/photocraft.json": pin("photocraft", "1.0.0"), "versions/stable/photocraft.json": pin("photocraft", "1.0.0"),
-    "versions/lightcraft.json": pin("lightcraft", "1.0.0"), "versions/stable/lightcraft.json": { ...pin("lightcraft", "1.0.0"), packages: { lightcraft: { "x86_64-linux": asset("old") } } },
-    "versions/figcraft.json": fig, "versions/stable/figcraft.json": { ...pin("figcraft", "0.18.1", { unavailable: { since: "s", issue: 1, packages: ["figcraft"] } }) },
-  } }]);
-  const v = stableView(h, [{ number: 9, kind: "stable-broken", repo: null, version: null }, { number: 7, kind: "stable-behind", repo: "lightcraft", version: "1.0.0" }]);
-  // FigCraft: the same files, but only the snapshot marks it unavailable.
-  assert.deepEqual(v.differing, [{ name: "figcraft", stable: "0.18.1", main: "0.18.1", marker: "stable" }, { name: "figcraft-server", stable: null, main: "0.18.1" },
-    { name: "lightcraft", stable: "1.0.0", main: "1.0.0" }]);
-  assert.deepEqual([v.current, v.unavailable, v.issue, v.broken, v.builds], [false, ["figcraft"], 7, 9, "broken"]);
-});
-
-test("stable: the snapshot's freshness and its builds are separate", () => {
-  const files = { "versions/photocraft.json": pin("photocraft", "1.0.0"), "versions/stable/photocraft.json": pin("photocraft", "1.0.0") };
-  const h = hist([{ at: "2026-11-01T00:00:00Z", files }]);
-  const broken = [{ number: 9, kind: "stable-broken", repo: null, version: null }];
-  // Up to date and broken at once; up to date and passing; nothing known without the reads.
-  assert.deepEqual([stableView(h, broken).current, stableView(h, broken).builds, stableView(h, broken).broken], [true, "broken", 9]);
-  assert.deepEqual([stableView(h, []).current, stableView(h, []).builds], [true, "ok"]);
-  assert.deepEqual([stableView(h).current, stableView(h).builds], [true, null]);
-  // A marker on main the snapshot hasn't taken yet: behind, though versions and files agree.
-  const marked = pin("photocraft", "1.0.0", { unavailable: { since: "s", issue: 3, packages: ["photocraft"] } });
-  const m = stableView(hist([{ at: "2026-11-01T00:00:00Z", files: { ...files, "versions/photocraft.json": marked } }]), []);
-  assert.deepEqual([m.current, m.differing, m.unavailable, m.builds], [false, [{ name: "photocraft", stable: "1.0.0", main: "1.0.0", marker: "main" }], [], "ok"]);
 });
 
 test("median: per release, the target without queue time and runs ahead, the window, and fewer than five", () => {
@@ -223,7 +195,7 @@ test("history: git and the fixtures read the same history, trailers and tree", (
     process.chdir(dir);
     const fromGit = gitHistory("HEAD"), fromFixture = fixtureHistory(data);
     const strip = (h: History) => ({ rows: rows(h).map((r) => ({ ...r, published: r.published && { ...r.published, commit: "" }, history: r.history.map((d) => ({ ...d, published: { ...d.published, commit: "" } })) })),
-      stable: stableView(h), median: medianDelivery(stays(h)) });
+      median: medianDelivery(stays(h)) });
     assert.deepEqual(strip(fromGit), strip(fromFixture));
     assert.deepEqual([...fromGit.tree.keys()].sort(), [...fromFixture.tree.keys()].sort());
     assert.equal(fromGit.commits.length, fromFixture.commits.length);
@@ -243,6 +215,8 @@ test("build: deterministic, every file in the digest, live.json the page's id an
     assert.ok(ra.live);
     for (const file of ["index.html", "status.json", "live.json"]) assert.equal(readFileSync(join(a, file), "utf8"), readFileSync(join(b, file), "utf8"), file);
     const status = JSON.parse(readFileSync(join(a, "status.json"), "utf8"));
+    assert.equal(Object.hasOwn(status, "stable"), false);
+    assert.doesNotMatch(readFileSync(join(a, "index.html"), "utf8"), /nixos-stable|stable-snapshot|stable-builds/);
     // The link preview's image, byte for byte (a PNG, 1200x630).
     const png = readFileSync(join(a, "social-card.png"));
     assert.deepEqual(png, readFileSync(new URL("../docs/social-card.png", import.meta.url)));
@@ -286,19 +260,19 @@ test("build: deterministic, every file in the digest, live.json the page's id an
 });
 
 test("decide: deploy on change; a failed live read deploys only when git-derived data changed", () => {
-  const built = { digest: "d1", packages: [{ name: "x" }] as any, stable: { current: true, differing: [], unavailable: [] } as any, delivery: null };
+  const built = { digest: "d1", packages: [{ name: "x" }] as any, delivery: null };
   assert.deepEqual(decide(built, null, false), { deploy: true, fail: false });
   assert.deepEqual(decide(built, { ...built }, false), { deploy: false, fail: false });
   assert.deepEqual(decide(built, { ...built, digest: "d0" }, false), { deploy: true, fail: false });
   assert.deepEqual(decide(built, { ...built, digest: "d0", live: { checked: "x" } }, true), { deploy: false, fail: true });
   assert.deepEqual(decide(built, { ...built, digest: "d0", packages: [{ name: "y" }] }, true), { deploy: true, fail: false });
-  // The stable channel and markers are git's too: a change deploys despite the failed reads.
-  const stable = { channel: "nixos-26.05", current: true, differing: [], unavailable: [], issue: null, broken: null, builds: null };
-  const withStable = { ...built, stable };
-  assert.deepEqual(decide(withStable, { ...withStable, digest: "d0", stable: { ...stable, channel: "nixos-25.11" } }, true), { deploy: true, fail: false });
-  assert.deepEqual(decide(withStable, { ...withStable, digest: "d0", stable: { ...stable, current: false, differing: [{ name: "x", stable: "1", main: "1", marker: "main" }] } }, true), { deploy: true, fail: false });
-  // Its issue numbers and build state come from the reads: an outage alone can't deploy them.
-  assert.deepEqual(decide(withStable, { ...withStable, digest: "d0", stable: { ...stable, broken: 9, builds: "broken" } }, true), { deploy: false, fail: true });
+  const legacy = {
+    ...built,
+    digest: "old",
+    stable: { current: false, differing: [], builds: "broken" },
+  };
+  assert.deepEqual(decide(built, legacy, true), { deploy: false, fail: true });
+  assert.deepEqual(decide(built, legacy, false), { deploy: true, fail: false });
 });
 
 test("status: a bad watcher reply stays out of the public summary and leaves an unchanged site up", () => {
@@ -378,8 +352,8 @@ test("fixtures: the check's covers every state; the demo is marked, and docs/sta
     const status = JSON.parse(readFileSync(join(out, "status.json"), "utf8"));
     assert.deepEqual([...new Set(Object.values<any>(status.live.states).map((s) => s.state))].sort(), ["current", "held", "pulled", "testing", "unavailable", "waiting"]);
     assert.equal(status.live.states.pdfcraft.reason, "same version, new files");
-    assert.equal(status.stable.current, false);
-    assert.equal(status.stable.builds, "broken");
+    assert.equal(Object.hasOwn(status, "stable"), false);
+    assert.doesNotMatch(readFileSync(join(out, "index.html"), "utf8"), /nixos-stable|stable-snapshot|stable-builds/);
     assert.ok(status.delivery.all);
     const d = readFixtures(DEMO);
     assert.ok(d.demo && d.demo.sample.length > 0);
@@ -387,8 +361,11 @@ test("fixtures: the check's covers every state; the demo is marked, and docs/sta
     assert.ok(existsSync(join(out, "social-card.png")));
     build(out, d.history, d.repo, d.reads, d.now, d.demo);
     const demoStatus = JSON.parse(readFileSync(join(out, "status.json"), "utf8"));
+    assert.equal(Object.hasOwn(demoStatus, "stable"), false);
     assert.deepEqual([...new Set(Object.values<any>(demoStatus.live.states).map((s) => s.state))].sort(), ["current", "found", "held", "not-checked", "testing", "unavailable", "waiting"]);
-    assert.equal(readFileSync(join(out, "index.html"), "utf8"), readFileSync(join(ROOT, "docs", "status-demo.html"), "utf8"), "regenerate with node tests/fixtures/status-demo/make.ts");
+    const demoPage = readFileSync(join(out, "index.html"), "utf8");
+    assert.doesNotMatch(demoPage, /nixos-stable|stable-snapshot|stable-builds/);
+    assert.equal(demoPage, readFileSync(join(ROOT, "docs", "status-demo.html"), "utf8"), "regenerate with node tests/fixtures/status-demo/make.ts");
     assert.ok(!existsSync(join(out, "social-card.png")), "a demo has no preview image");
   } finally {
     rmSync(out, { recursive: true, force: true });

@@ -45,8 +45,8 @@ export function allocate(trailers: string[], now: Date): string {
 
 /** Whether a publish gets a release: when a version moves among the changes
  * given. Which inputs count is the caller's (candidate.ts KINDS `releases`:
- * app releases, not the nixpkgs moves or the catch-up); a verified same-tag
- * re-pin or a marker moves no version. */
+ * app releases, not the nixpkgs bump); a verified same-tag re-pin or a
+ * marker moves no version. */
 export const needsRelease = (changes: { repo: string; from: string | null; to: string }[]) =>
   changes.some((c) => c.from !== c.to);
 

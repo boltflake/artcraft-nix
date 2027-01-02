@@ -13,14 +13,16 @@ ArtCraft team.
 - **<ins>Always up to date</ins>.** A watcher checks every app's releases
   every minute. Each new release is tested and published here automatically,
   usually within minutes.
-- **Tested before it's published.** Every package is built and smoke-tested
-  on both systems for every update; `main` moves only if everything passes.
+- **Tested before it's published.** Every direct flake package is built and
+  smoke-tested on both systems (against this flake's pinned `nixos-unstable`)
+  for every candidate update; `main` moves only if everything passes.
 - **Signed releases, checked.** Each release's checksum file must carry a
   valid signature from upstream's release key, and every download must match
   it ([Signatures](docs/updates.md#signatures)).
 - **One line to install.** `programs.artcraft.enable = true;` installs every
   desktop app, Studio, the fonts listed in the apps
-  ([Fonts](docs/fonts.md)), and `artcraft-nix doctor`.
+  ([Fonts](docs/fonts.md)), and `artcraft-nix doctor`, built against your
+  system's `nixpkgs` by default.
 - **Nix stays in charge.** Built-in updaters can't replace the apps. When
   you see the update prompt and artcraft-nix has published that version, run
   `nix flake update artcraft-nix` and rebuild ([Updating](#updating)).
@@ -32,7 +34,7 @@ ArtCraft team.
 - [Packages](#packages)
 - [The NixOS module](#the-nixos-module)
 - [Updating](#updating)
-- [NixOS stable](#nixos-stable)
+- [Package provenance and graphics](#package-provenance-and-graphics)
 - [When something isn't working: `artcraft-nix doctor`](#when-something-isnt-working-artcraft-nix-doctor)
 - [Guides and references](#guides-and-references)
 
@@ -68,17 +70,17 @@ Linux is supported.
       modules = [
         ./configuration.nix                       # your existing system configuration
         artcraft-nix.nixosModules.default
-        {
+        ({ pkgs, ... }: {
           programs.artcraft = {
             enable = true;                        # every desktop app, Studio, fonts and `artcraft-nix doctor`
 
             # Optional: uncomment what you need
             # apps = [ "photocraft" "pdfcraft" ]; # install only these (companions too: "pdfcraft-cli", "figcraft-server")
             # excludeApps = [ "artcraft-studio" ];# or leave some out
-            # nixpkgs = "stable";                 # NixOS stable's libraries (default: unstable)
+            # packages = artcraft-nix.packages.${pkgs.stdenv.hostPlatform.system}; # pinned builds instead of your system's nixpkgs
             # hostFileBlockAnalytics = true;      # block Studio's analytics loaders in /etc/hosts, machine-wide (read docs/privacy.md first)
           };
-        }
+        })
       ];
     };
   };
@@ -121,7 +123,7 @@ for full details, the flake template and how to revert.
 <br>
 
 ```nix
-{ inputs, ... }:
+{ inputs, pkgs, ... }:
 {
   imports = [ inputs.artcraft-nix.homeManagerModules.default ];
 
@@ -129,7 +131,7 @@ for full details, the flake template and how to revert.
     enable = true;                        # every desktop app, Studio, fonts and `artcraft-nix doctor`
     # apps = [ "photocraft" "pdfcraft" ];
     # excludeApps = [ "artcraft-studio" ];
-    # nixpkgs = "stable";
+    # packages = inputs.artcraft-nix.packages.${pkgs.stdenv.hostPlatform.system}; # pinned builds instead of your nixpkgs
   };
 }
 ```
@@ -163,8 +165,7 @@ in
 ```
 
 See [docs/installation.md](docs/installation.md#without-flakes) for
-`suite`, `stable`, cross-architecture `{ system = ...; }` and pinned
-tarballs.
+`suite`, cross-architecture `{ system = ...; }` and pinned tarballs.
 
 </details>
 
@@ -286,7 +287,7 @@ two hours old).
 | `enable` | `false` | Install every desktop app and Studio (or `apps`, less `excludeApps`), and `artcraft-nix doctor`. |
 | `apps` | `null` | Install only these packages, by name: any app, `artcraft-studio`, `pdfcraft-cli`, `figcraft-server`. Unknown names fail evaluation. |
 | `excludeApps` | `[ ]` | Leave these out. |
-| `nixpkgs` | `"unstable"` | Whose libraries the apps load: `"unstable"` or `"stable"` ([NixOS stable](#nixos-stable)). |
+| `packages` | `import ../pkgs { inherit pkgs; }` | Complete ArtCraft package set (including `doctor`). Defaults to building against your `pkgs`; set to `artcraft-nix.packages.${pkgs.stdenv.hostPlatform.system}` to use this flake's pinned builds ([Package provenance and graphics](#package-provenance-and-graphics)). |
 | `fonts.enable` | `true` | With `enable`, install the apps' fonts and expose them to apps that don't read fontconfig ([docs/fonts.md](docs/fonts.md)). |
 | `fonts.include` | `null` | Install only these entries or groups (`null` = `office`, `metric`, `lookalikes`, `defaults`). Unknown names fail evaluation. |
 | `fonts.exclude` | `[ ]` | Leave these font entries or groups out. Unknown names fail evaluation. |
@@ -367,24 +368,36 @@ profile, `npins`/`niv` and Home Manager setups, pinning and rolling back,
 the release Atom feed, nixpkgs cadence, GPG signatures and unavailable
 packages.
 
-## NixOS stable
+## Package provenance and graphics
 
-`programs.artcraft.nixpkgs` chooses whose libraries the apps load (Mesa,
-Wayland, X11, WebKitGTK for Studio, …) without changing app versions:
-
-| `nixpkgs` | Libraries |
+| Consumer | Libraries (`nixpkgs`) used by default |
 | --- | --- |
-| `"unstable"` (default) | the `nixos-unstable` this flake pins |
-| `"stable"` | the current NixOS release (26.11 today), at the revision this flake pins and tests |
+| NixOS module, Home Manager module, `services.figcraft-server`, `overlays.default` | Your caller `pkgs` (matches your system's glibc, Mesa, Wayland, X11, and WebKitGTK closures without pulling a second copy) |
+| Direct flake outputs (`nix run`, `packages.<system>.*`, `default.nix`) | This flake's pinned `nixos-unstable` input (built, smoke-tested, and `cache.nixos.org`-checked in CI) |
 
-Without the module, use `artcraft-nix.legacyPackages.<system>.stable`. Pick
-`"stable"` if an app hits graphics issues so Mesa matches a stable NixOS
-system's GPU drivers (it follows this flake's pin, not your system, so you
-may still get a second copy of the libraries). If a release fails checks
-only on NixOS stable, the stable set stays on the last passing versions
-until it catches up (shown on the
-[status page](https://boltflake.github.io/artcraft-nix/) and in a
-`stable-behind` issue).
+- **Escape hatch to pinned builds:** if your system's `nixpkgs` is too old
+  for an upstream binary's glibc or library requirements, override the whole
+  package set (or the server package) with this flake's pinned outputs:
+  - Desktop / Home Manager:
+    `programs.artcraft.packages = artcraft-nix.packages.${pkgs.stdenv.hostPlatform.system};`
+    (non-flake callers: `artcraft-nix.flake.packages.${pkgs.stdenv.hostPlatform.system}`).
+    `programs.artcraft.packages` replaces the entire package set and must
+    include `doctor`; fonts continue to come from your caller `pkgs`.
+  - FigCraft server:
+    `services.figcraft-server.package = artcraft-nix.packages.${pkgs.stdenv.hostPlatform.system}.figcraft-server;`
+- **Graphics driver caveats:** building against your caller `pkgs` avoids
+  shipping a second copy of Mesa/glibc in the common NixOS case, but
+  matching `nixpkgs` alone does not guarantee GPU driver compatibility in
+  every setup — custom `hardware.graphics.package`, proprietary GPU drivers,
+  Home Manager evaluated against a different `nixpkgs` than the host system,
+  and non-NixOS distributions (which still need `nixGL`) all depend on the
+  host driver stack.
+- **Migrating from older versions:** `programs.artcraft.nixpkgs`,
+  `services.figcraft-server.nixpkgs`, `legacyPackages.<system>.stable`, and
+  `default.nix`'s `stable` attribute have been removed. Remove the old
+  `nixpkgs` option to use your system's `nixpkgs`, or set
+  `programs.artcraft.packages` / `services.figcraft-server.package` as shown
+  above if you specifically want this flake's pinned `nixos-unstable` builds.
 
 ## When something isn't working: `artcraft-nix doctor`
 
@@ -408,7 +421,7 @@ exits 1 if a problem is found) and checks:
 
 ```
 $ artcraft-nix doctor
-artcraft-nix doctor (this build: nixpkgs unstable)
+artcraft-nix doctor (this build: nixpkgs 27.05pre-git)
 
 The apps on PATH
   ok: photocraft: artcraft-nix's (photocraft 0.23.1)

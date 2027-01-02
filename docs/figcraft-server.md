@@ -24,8 +24,7 @@ admin commands, and leaves `hardware.graphics` alone:
 | Option | Default | What it does |
 | --- | --- | --- |
 | `enable` | `false` | Run `figcraft-server.service` and write `/etc/figcraft-server/server.toml`. |
-| `package` | flake's `figcraft-server` | Package to run (follows `nixpkgs` unless set explicitly). |
-| `nixpkgs` | `"unstable"` | Whose libraries `figcraft-server` loads (`"unstable"` or `"stable"`), when `package` is left at its default. |
+| `package` | caller's `pkgs` build of `figcraft-server` | Package to run (defaults to `figcraft-server` built against your `nixpkgs`; set to `artcraft-nix.packages.${pkgs.stdenv.hostPlatform.system}.figcraft-server` for the flake's pinned build, or `null` to leave the service inactive). |
 | `listenAddress` | `"127.0.0.1"` | IP address to bind (without a port). Loopback addresses (`127.*`, `::1`) restrict the unit's network access to localhost (`IPAddressAllow=localhost`, `IPAddressDeny=any`). |
 | `port` | `47900` | TCP port to listen on. |
 | `openFirewall` | `false` | Open `port` (TCP) in the firewall. Leave `false` behind a local reverse proxy. |

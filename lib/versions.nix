@@ -3,23 +3,20 @@
 # same verifier (scripts/lib/verify.ts). A pin covers every package from that
 # release: per package and system the versioned URL, its SRI hash, and the
 # upstream asset's ID and digest.
-# pinsDir: versions/ for the flake's own outputs, versions/stable/ (the
-# snapshot) for the NixOS-stable set.
 {
   lib,
-  pinsDir ? ../versions,
   # Attributes merged into a repository's pin, by repository (the checks use
   # it to evaluate the gate with real `unavailable` markers).
   pinsOverlay ? { },
 }:
 let
-  load = repo: lib.importJSON (pinsDir + "/${repo}.json") // (pinsOverlay.${repo} or { });
+  load = repo: lib.importJSON (../versions + "/${repo}.json") // (pinsOverlay.${repo} or { });
 in
 rec {
   inherit load;
-  # Whether this pins folder has the repository's pin (a package without
-  # its pin isn't in the set built from it).
-  has = repo: builtins.pathExists (pinsDir + "/${repo}.json");
+  # Whether versions/ has the repository's pin (a package without its pin
+  # isn't in the set built from it).
+  has = repo: builtins.pathExists (../versions + "/${repo}.json");
 
   # The fetchurl arguments for one package and system, or a clear error if
   # upstream ships nothing for it.

@@ -59,8 +59,8 @@ test("trailers: only the last paragraph's, only well-formed names", () => {
   assert.equal(trailerOf(`Update x\n\n${TRAILER}: v1`), null);
 });
 
-test("what gets a release: a version that moves among the changes given (publish leaves the nixpkgs moves out by kind); not a same-tag re-pin or a marker", () => {
-  assert.equal(needsRelease([]), false, "the nixpkgs moves are left out by their kind (publish)");
+test("what gets a release: a version that moves among the changes given (publish leaves the nixpkgs bump out by kind); not a same-tag re-pin or a marker", () => {
+  assert.equal(needsRelease([]), false, "the nixpkgs bump is left out by its kind (publish)");
   assert.equal(needsRelease([{ repo: "photocraft", from: "1.0.0", to: "1.0.0" }]), false);
   assert.equal(needsRelease([{ repo: "photocraft", from: "1.0.0", to: "1.1.0" }]), true);
 });
@@ -149,13 +149,14 @@ const inDir = async <T>(dir: string, f: () => Promise<T>): Promise<T> => {
 };
 const treeOf = (dir: string, cand: string) => inDir(dir, async () => (await import("../scripts/ci/candidate.ts")).tree(cand, "photocraft"));
 
-test("publish: main fast-forwards, with the release trailer and its tag pushed together, and `tested` posted", async () => {
+test("publish: main fast-forwards with the exact tested tree, release trailer and tag pushed together, and `tested` posted", async () => {
   const { remote, dir, cand } = publishSetup();
   const gh = new Fake();
   const t = await treeOf(dir, cand);
-  const r = await inDir(dir, () => publish(cand, ["photocraft"], t, gh, { ATTEMPT: "0" }, "origin", null, new Date("2026-11-22T12:00:00Z")));
+  const r = await inDir(dir, () => publish(cand, ["photocraft"], t, gh, { ATTEMPT: "0" }, "origin", new Date("2026-11-22T12:00:00Z")));
   assert.equal(r.release, "2026.11.22.2");
   const head = execFileSync("git", ["-C", remote, "rev-parse", "main"], { encoding: "utf8" }).trim();
+  assert.equal(execFileSync("git", ["-C", remote, "rev-parse", "main^{tree}"], { encoding: "utf8" }).trim(), t);
   assert.equal(execFileSync("git", ["-C", remote, "rev-parse", "2026.11.22.2"], { encoding: "utf8" }).trim(), head);
   assert.match(execFileSync("git", ["-C", remote, "log", "-1", "--format=%B", "main"], { encoding: "utf8" }), /Artcraft-Release: 2026\.11\.22\.2/);
   assert.deepEqual(gh.statuses, [[head, "tested", "success"]]);
@@ -221,11 +222,24 @@ test("publish: main moved meanwhile, so it re-dispatches with the next attempt; 
   assert.deepEqual(gh2.dispatches, []);
 });
 
-test("publish refuses another branch or a tree that isn't the tested one", async () => {
-  const { dir, cand } = publishSetup();
-  const tree = await treeOf(dir, cand);
-  await assert.rejects(inDir(dir, () => publish(cand, ["photocraft"], tree, new Fake(), { GITHUB_REF: "refs/heads/topic" })), /only from main/);
+test("publish refuses another branch, a wrong tree, empty/invalid final names, or a base-equal tree", async () => {
+  const { commitMessage } = await import("../scripts/ci/publish.ts");
+  const { dir, cand, base } = publishSetup();
+  const t = await treeOf(dir, cand);
+  await assert.rejects(inDir(dir, () => publish(cand, ["photocraft"], t, new Fake(), { GITHUB_REF: "refs/heads/topic" })), /only from main/);
   await assert.rejects(inDir(dir, () => publish(cand, ["photocraft"], "0".repeat(40), new Fake(), {}, "origin")), /not the tested tree/);
+  // Strict publicationInputs rejections in publish and commitMessage.
+  for (const bad of [[], [""], ["photocraft", ""], ["photocraft", "photocraft"], ["unknown"], ["photocraft", "unknown"]]) {
+    await assert.rejects(inDir(dir, () => publish(cand, bad, t, new Fake(), {})), /publish|empty|duplicate|unknown/);
+    assert.throws(() => commitMessage([{ name: "photocraft", files: [], from: "1", to: "2" }], bad, null), /publish|empty|duplicate|unknown/);
+  }
+  // Reconstructed tested tree equal to base tree is rejected.
+  const noopCand = mkdtempSync(join(tmpdir(), "candidate-noop-"));
+  mkdirSync(join(noopCand, "files", "versions"), { recursive: true });
+  writeFileSync(join(noopCand, "files", "versions", "photocraft.json"), pin("photocraft", "1.0.0"));
+  writeFileSync(join(noopCand, "inputs.json"), JSON.stringify({ base, inputs: [{ name: "photocraft", files: ["versions/photocraft.json"], from: "1.0.0", to: "1.0.0" }] }));
+  const baseTree = git(dir, "rev-parse", "HEAD^{tree}");
+  await assert.rejects(inDir(dir, () => publish(noopCand, ["photocraft"], baseTree, new Fake(), {})), /equals base tree/);
 });
 
 test("a release body lists every package at the commit, the changes since the last one, and how to pin it", async () => {
@@ -258,7 +272,7 @@ test("the timing trailers: queue is elapsed time less the queue-free critical pa
   const dryAhead = [{ ...ahead[0], display_title: "update (dry run)" }];
   assert.equal(timingOf(run, jobs, dryAhead, now)!.waited, 0, "a dry run isn't one ahead");
   assert.equal(timingOf(run, [{ name: "resolve", started_at: null, completed_at: null }], [], now), null, "missing timing: no sample");
-  const msg = commitMessage([{ name: "photocraft", files: [], from: "1", to: "2" }], ["photocraft"], "2026.11.22.1", false, { queue: 47, waited: 0 });
+  const msg = commitMessage([{ name: "photocraft", files: [], from: "1", to: "2" }], ["photocraft"], "2026.11.22.1", { queue: 47, waited: 0 });
   assert.match(msg, /\n\nArtcraft-Release: 2026\.11\.22\.1\nArtcraft-Queue: 47\nArtcraft-Waited: 0$/);
   assert.equal(trailerOf(msg), "2026.11.22.1");
 });
@@ -283,12 +297,12 @@ test("reconcile: a conflicting tag on the newest release blocks Latest (reported
 test("publish: a re-run after its commit landed counts as done, with the landing's evidence (env-ok, test-passed)", async () => {
   const { remote, dir, cand } = publishSetup();
   const t = await treeOf(dir, cand);
-  const first = await inDir(dir, () => publish(cand, ["photocraft"], t, new Fake(), { ATTEMPT: "0", RUN_ID: "77" }, "origin", null, new Date("2026-11-22T12:00:00Z")));
+  const first = await inDir(dir, () => publish(cand, ["photocraft"], t, new Fake(), { ATTEMPT: "0", RUN_ID: "77" }, "origin", new Date("2026-11-22T12:00:00Z")));
   assert.ok(first.observations.some((o) => o.kind === "env-ok"));
   assert.ok(first.observations.some((o) => o.kind === "test-passed" && o.repo === "photocraft"));
   // The job is re-run (its checkout is the base again).
   const gh = new Fake();
-  const again = await inDir(dir, () => publish(cand, ["photocraft"], t, gh, { ATTEMPT: "0", RUN_ID: "77" }, "origin", null, new Date("2026-11-22T12:05:00Z")));
+  const again = await inDir(dir, () => publish(cand, ["photocraft"], t, gh, { ATTEMPT: "0", RUN_ID: "77" }, "origin", new Date("2026-11-22T12:05:00Z")));
   assert.deepEqual(gh.dispatches, [], "no re-dispatch");
   assert.equal(again.release, "2026.11.22.2", "the recovered release name");
   assert.ok(again.observations.some((o) => o.kind === "published" && o.version === "2026.11.22.2"));
@@ -299,51 +313,11 @@ test("publish: a re-run after its commit landed counts as done, with the landing
 test("publish: another run's commit of the same tree isn't mistaken for this run's", async () => {
   const { dir, cand } = publishSetup();
   const t = await treeOf(dir, cand);
-  await inDir(dir, () => publish(cand, ["photocraft"], t, new Fake(), { ATTEMPT: "0", RUN_ID: "77" }, "origin", null, new Date("2026-11-22T12:00:00Z")));
+  await inDir(dir, () => publish(cand, ["photocraft"], t, new Fake(), { ATTEMPT: "0", RUN_ID: "77" }, "origin", new Date("2026-11-22T12:00:00Z")));
   const gh = new Fake();
-  const other = await inDir(dir, () => publish(cand, ["photocraft"], t, gh, { ATTEMPT: "0", RUN_ID: "78" }, "origin", null, new Date("2026-11-22T12:05:00Z")));
+  const other = await inDir(dir, () => publish(cand, ["photocraft"], t, gh, { ATTEMPT: "0", RUN_ID: "78" }, "origin", new Date("2026-11-22T12:05:00Z")));
   assert.deepEqual(gh.dispatches, [["update.yml", "main", { attempt: "1" }]]);
   assert.ok(other.observations.some((o) => o.kind === "redispatched"));
-});
-
-test("publish: a snapshot catch-up alone lands only when the move passes, with no release name", async () => {
-  const remote = mkdtempSync(join(tmpdir(), "remote-"));
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
-  const dir = repo();
-  mkdirSync(join(dir, "versions", "stable"), { recursive: true });
-  commit(dir, { "versions/photocraft.json": pin("photocraft", "1.1.0"), "versions/stable/photocraft.json": pin("photocraft", "1.0.0") }, `Up\n\n${TRAILER}: 2026.11.22.1`);
-  git(dir, "remote", "add", "origin", remote);
-  git(dir, "push", "-q", "origin", "main");
-  const base = git(dir, "rev-parse", "HEAD");
-  const cand = mkdtempSync(join(tmpdir(), "candidate-"));
-  writeFileSync(join(cand, "inputs.json"), JSON.stringify({ base, inputs: [{ name: "stable-snapshot", files: [], from: null, to: null }] }));
-  const t = git(dir, "rev-parse", "HEAD^{tree}");
-  const failed = await inDir(dir, () => publish(cand, ["stable-snapshot"], t, new Fake(), { ATTEMPT: "0" }, "origin",
-    { move: false, reason: "stable-next failed: x", stable: "pass", stableFailed: [], decided: true } as any));
-  assert.equal(failed.release, null);
-  assert.equal(git(remote, "rev-parse", "main"), base, "nothing lands");
-  assert.ok(failed.observations.some((o) => o.kind === "stable-behind" && /stable-next failed/.test(o.detail) && o.fingerprint === `tree:${t}`),
-    "a complete turn-down carries the tree, so idle runs don't retry it");
-  const unknown = await inDir(dir, () => publish(cand, ["stable-snapshot"], t, new Fake(), { ATTEMPT: "0" }, "origin",
-    { move: false, reason: "stable-next's results are incomplete", stable: "pass", stableFailed: [], decided: false } as any));
-  assert.equal(unknown.observations.find((o) => o.kind === "stable-behind")!.fingerprint, undefined, "incomplete: retried");
-  assert.ok(!failed.observations.some((o) => o.kind === "published"));
-  const moved = await inDir(dir, () => publish(cand, ["stable-snapshot"], t, new Fake(), { ATTEMPT: "0" }, "origin",
-    { move: true, reason: "ok", stable: "pass", stableFailed: [] } as any));
-  assert.equal(moved.release, null);
-  const msg = git(remote, "log", "-1", "--format=%B", "main");
-  assert.match(msg, /^NixOS stable: catch the snapshot up with main/);
-  assert.doesNotMatch(msg, new RegExp(TRAILER));
-  assert.equal(git(remote, "show", "main:versions/stable/photocraft.json"), git(remote, "show", "main:versions/photocraft.json"));
-  assert.ok(moved.observations.some((o) => o.kind === "stable-current"), JSON.stringify(moved.observations));
-  assert.ok(!moved.observations.some((o) => o.kind === "test-passed"));
-  // Main has moved since (here, by that catch-up): a failed catch-up of the
-  // old tree says nothing about it, and a new run starts on the new main.
-  const gh = new Fake();
-  const stale = await inDir(dir, () => publish(cand, ["stable-snapshot"], t, gh, { ATTEMPT: "0" }, "origin",
-    { move: false, reason: "stable-next failed: x", stable: "fail", stableFailed: ["x"], decided: true } as any));
-  assert.deepEqual(stale.observations.map((o) => o.kind), ["main-moved", "redispatched"], "only that main moved (issues.ts drops the old tree's evidence)");
-  assert.deepEqual(gh.dispatches, [["update.yml", "main", { attempt: "1" }]]);
 });
 
 test("publish: a marker-only input lands with no release name and passes no release", async () => {
@@ -371,12 +345,13 @@ test("publish: main moved and the re-dispatch fails: main-moved still reaches th
   assert.deepEqual(r.observations.map((o) => o.kind), ["main-moved", "update-failed"]);
 });
 
-test("publish: only kinds that need a release name get one (a renamed stable pin doesn't)", async () => {
-  const { dir, cand, base } = publishSetup();
-  writeFileSync(join(cand, "inputs.json"), JSON.stringify({ base, inputs: [{ name: "renamed-pin", kind: "stable-pin", files: ["versions/photocraft.json"], from: "a", to: "b" }] }));
-  const t = await inDir(dir, async () => (await import("../scripts/ci/candidate.ts")).tree(cand, "renamed-pin"));
-  const r = await inDir(dir, () => publish(cand, ["renamed-pin"], t, new Fake(), { ATTEMPT: "0" }, "origin"));
+test("publish: only kinds that need a release name get one (an explicit nixpkgs kind doesn't)", async () => {
+  const { remote, dir, cand, base } = publishSetup();
+  writeFileSync(join(cand, "inputs.json"), JSON.stringify({ base, inputs: [{ name: "renamed-nixpkgs", kind: "nixpkgs", files: ["versions/photocraft.json"], from: "a", to: "b" }] }));
+  const t = await inDir(dir, async () => (await import("../scripts/ci/candidate.ts")).tree(cand, "renamed-nixpkgs"));
+  const r = await inDir(dir, () => publish(cand, ["renamed-nixpkgs"], t, new Fake(), { ATTEMPT: "0" }, "origin"));
   assert.equal(r.release, null);
+  assert.equal(execFileSync("git", ["-C", remote, "rev-parse", "main^{tree}"], { encoding: "utf8" }).trim(), t);
 });
 
 test("reconcile reports a release-name tag no trailer names, and never touches it", async () => {
@@ -395,7 +370,7 @@ test("publish: a release name a stray tag holds is skipped, not blocked on", asy
   git(dir, "tag", "2026.11.22.2", base);
   git(dir, "push", "-q", "origin", "2026.11.22.2");
   const t = await treeOf(dir, cand);
-  const r = await inDir(dir, () => publish(cand, ["photocraft"], t, new Fake(), { ATTEMPT: "0" }, "origin", null, new Date("2026-11-22T12:00:00Z")));
+  const r = await inDir(dir, () => publish(cand, ["photocraft"], t, new Fake(), { ATTEMPT: "0" }, "origin", new Date("2026-11-22T12:00:00Z")));
   assert.equal(r.release, "2026.11.22.3");
   assert.equal(execFileSync("git", ["-C", remote, "rev-parse", "2026.11.22.2"], { encoding: "utf8" }).trim(), base, "the stray tag stays");
 });

@@ -3,9 +3,10 @@
 # if there's a problem, 0 otherwise (notes don't count).
 #
 # What this build knows comes from its data file (sourced below): NIXPKGS
-# (unstable or stable), PACKAGES (lines "name version storepath bin…"),
-# BLOCKED (the analytics names hostFileBlockAnalytics puts in /etc/hosts),
-# and COMPANIONS (the headless packages, lib/packages.nix).
+# (the nixpkgs version this doctor was built with), PACKAGES (lines "name
+# version storepath bin…"), BLOCKED (the analytics names
+# hostFileBlockAnalytics puts in /etc/hosts), and COMPANIONS (the headless
+# packages, lib/packages.nix).
 # ARTCRAFT_DOCTOR_ROOT (tests only) is prefixed to the system paths it
 # reads; commands (flatpak, gsettings, dbus-send, zenity, rpm, dpkg-query)
 # come from PATH, so tests stub them.
