@@ -252,9 +252,102 @@ let
         && builtins.elem packages.${some}.drvPath (map drv hm.home.packages)
         && hm.xdg.dataFile ? "fonts/artcraft-nix";
       "its overlay works" = drv overlaid.artcraft-nix.gridcraft == drv packages.gridcraft;
+      "its flake apps match the flake's" =
+        builtins.attrNames plain.flake.apps.${system} == builtins.attrNames self.apps.${system}
+        && plain.flake.apps.${system}.photocraft.program == self.apps.${system}.photocraft.program
+        && plain.flake.apps.${system}.photocraft-cli.program == self.apps.${system}.photocraft-cli.program
+        && plain.flake.apps.${system}.pdfcraft-cli.program == self.apps.${system}.pdfcraft-cli.program
+        && plain.flake.apps.${system}.artcraft-studio.program == self.apps.${system}.artcraft-studio.program
+        && plain.flake.apps.${system}.doctor.program == self.apps.${system}.doctor.program
+        && plain.flake.apps.${system}.init.program == self.apps.${system}.init.program;
       "its stable set has the flake's stable names, and none elsewhere" =
         builtins.attrNames plain.stable == builtins.attrNames self.legacyPackages.${system}.stable
         && (import ../default.nix { system = "x86_64-darwin"; }).stable == { };
+    } "";
+
+  # Every runnable package, Craft App `-cli`, `doctor`, `init` and `default`
+  # is exposed under `apps.<system>`, with valid program paths and Nix string
+  # context, while non-runnable packages (`fonts`) and unsupported systems stay
+  # out, and `pdfcraft-cli` always resolves to the standalone companion.
+  flake-apps =
+    let
+      apps = self.apps.${system};
+      primary = builtins.filter (n: packages ? ${n}) (
+        names.all
+        ++ [
+          "doctor"
+          "init"
+        ]
+      );
+      cliApps = map (n: "${n}-cli") (
+        builtins.filter (n: packages ? ${n} && n != "pdfcraft") names.appNames
+      );
+      expectedNames = lib.sort (a: b: a < b) (primary ++ cliApps ++ [ "default" ]);
+      checkApp =
+        a: pkg: bin:
+        a.type == "app"
+        && builtins.isString (a.meta.description or null)
+        && a.meta.description != ""
+        && builtins.hasContext a.program
+        && a.program == "${pkg}/bin/${bin}"
+        && builtins.attrNames (builtins.getContext a.program) == [ pkg.drvPath ];
+
+      # Synthetic unavailability: marking photocraft and pdfcraft-cli
+      # unavailable keeps their app entries (for the actionable diagnostic)
+      # without letting pdfcraft's own binary take over `pdfcraft-cli`.
+      unavailablePkgs = import ../pkgs {
+        inherit pkgs;
+        pinsOverlay = {
+          photocraft.unavailable = {
+            since = "2027-01-01T00:00:00Z";
+            issue = 99;
+            packages = [ "photocraft" ];
+          };
+          pdfcraft.unavailable = {
+            since = "2027-01-01T00:00:00Z";
+            issue = 100;
+            packages = [ "pdfcraft-cli" ];
+          };
+        };
+      };
+      unavailableApps = import ./apps.nix {
+        inherit lib pkgs;
+        packages = unavailablePkgs;
+      };
+      missingCompanionApps = import ./apps.nix {
+        inherit lib pkgs;
+        packages = removeAttrs packages [ "pdfcraft-cli" ];
+      };
+    in
+    conditions "flake-apps" {
+      "apps exposes exact expected names (primary, non-colliding -cli, default)" =
+        lib.sort (a: b: a < b) (builtins.attrNames apps) == expectedNames;
+      "non-runnable packages and aggregate aliases are excluded" = !(apps ? fonts) && !(apps ? all);
+      "Darwin has no apps attribute (falls back to packages.<darwin>.default stub)" =
+        !(self.apps ? x86_64-darwin) && !(self.apps ? aarch64-darwin);
+      "every primary app points to its package's mainProgram with context" = lib.all (
+        n: checkApp apps.${n} packages.${n} packages.${n}.meta.mainProgram
+      ) primary;
+      "every Craft App -cli app points to its desktop package's CLI binary with context" = lib.all (
+        n: checkApp apps."${n}-cli" packages.${n} "${n}-cli"
+      ) (builtins.filter (n: packages ? ${n} && n != "pdfcraft") names.appNames);
+      "special primary binaries resolve as expected (Studio, doctor, init, standalone pdfcraft-cli)" =
+        apps.artcraft-studio.program == "${packages.artcraft-studio}/bin/artcraft"
+        && apps.doctor.program == "${packages.doctor}/bin/artcraft-nix"
+        && apps.init.program == "${packages.init}/bin/artcraft-nix-init"
+        && apps.pdfcraft-cli.program == "${packages.pdfcraft-cli}/bin/pdfcraft-cli"
+        && apps.pdfcraft-cli.program != "${packages.pdfcraft}/bin/pdfcraft-cli";
+      "default app is well-formed with store context" =
+        apps.default.type == "app"
+        && builtins.isString (apps.default.meta.description or null)
+        && apps.default.meta.description != ""
+        && builtins.hasContext apps.default.program;
+      "unavailable packages keep diagnostic apps and never let pdfcraft hijack pdfcraft-cli" =
+        checkApp unavailableApps.photocraft unavailablePkgs.photocraft "photocraft"
+        && checkApp unavailableApps.photocraft-cli unavailablePkgs.photocraft "photocraft-cli"
+        && lib.hasSuffix "(unavailable)" unavailableApps.photocraft-cli.meta.description
+        && checkApp unavailableApps.pdfcraft-cli unavailablePkgs.pdfcraft-cli "pdfcraft-cli"
+        && !(missingCompanionApps ? pdfcraft-cli);
     } "";
 
   # Other systems get a clear message, not a missing attribute.
@@ -1119,10 +1212,11 @@ let
     cp -r ${../watcher} $out/watcher
     cp -r ${../keys} $out/keys
     cp ${../README.md} $out/README.md
-    # The status page's demo, which its tests compare with its fixtures.
-    mkdir $out/docs && cp ${../docs/status-demo.html} $out/docs/status-demo.html
-    # status.ts copies the link preview's image into the site.
-    cp ${../docs/social-card.png} $out/docs/social-card.png
+    cp ${../MAINTAINING.md} $out/MAINTAINING.md
+    cp ${../SECURITY.md} $out/SECURITY.md
+    cp ${../LICENSE} $out/LICENSE
+    # All docs (guides, status-demo.html, social-card.png, SVGs).
+    cp -r ${../docs} $out/docs
     cp -r ${
       builtins.path {
         name = "versions";
@@ -1300,6 +1394,7 @@ in
     no-self-rev
     overlay
     no-flakes
+    flake-apps
     unsupported
     template
     init-scenarios

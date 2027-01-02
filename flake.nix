@@ -117,27 +117,14 @@
           default = import ./lib/unsupported.nix system;
         });
 
-      # Plain `nix run` names the apps and exits non-zero: there is no single
-      # ArtCraft program. `nix run .#<app>` runs one.
+      # Runnable apps per package (`nix run .#<app>`), every Craft App's `-cli`
+      # (`nix run .#<app>-cli`), and `default` which lists them and exits 1.
       apps = forAllSystems (
         system:
-        let
+        import ./lib/apps.nix {
+          inherit lib;
           pkgs = pkgsFor system;
-        in
-        {
-          default = {
-            type = "app";
-            meta.description = "Lists the apps to run";
-            program = toString (
-              pkgs.writeShellScript "artcraft-nix-apps" ''
-                echo "artcraft-nix has one program per app. Run one of them:" >&2
-                for a in ${lib.escapeShellArgs (names.all ++ [ "doctor" ])}; do
-                  echo "  nix run github:boltflake/artcraft-nix#$a" >&2
-                done
-                exit 1
-              ''
-            );
-          };
+          packages = self.packages.${system};
         }
       );
 
