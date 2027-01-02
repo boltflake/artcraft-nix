@@ -25,7 +25,7 @@ const APP_PARTS: TestPart[] = ["apps1", "apps2", "apps3"];
 export const SIZE_MB: Record<string, number> = {
   photocraft: 246, vectorcraft: 245, filmcraft: 116, lightcraft: 166, pdfcraft: 155, effectcraft: 111, anicraft: 39,
   designcraft: 176, figcraft: 138, texturecraft: 68, materialcraft: 85, soundcraft: 28, wordcraft: 170, deckcraft: 131,
-  cadcraft: 93, gridcraft: 61, "craft-anything": 74,
+  cadcraft: 93, gridcraft: 61, "craft-anything": 74, stencilcraft: 154,
 };
 
 const MIB = 1048576;

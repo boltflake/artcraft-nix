@@ -1,10 +1,10 @@
-# One builder for the 17 Craft Apps, driven by each repository's pin
+# One builder for the 18 Craft Apps, driven by each repository's pin
 # (versions/<repo>.json) and the app's entry in pkgs/apps.nix. The package is
 # upstream's Linux tarball, installed as shipped, with these changes for
 # NixOS and nothing else (the as-shipped check holds it to this list):
 #
 #   1. The binaries' ELF interpreter and RPATH are patched (autoPatchelfHook)
-#      against nixpkgs' glibc, libgcc and alsa-lib, and the libraries they
+#      against nixpkgs' glibc, libgcc, alsa-lib and dbus, and the libraries they
 #      dlopen (display, GL and Vulkan, D-Bus; apps.nix) plus the NixOS driver
 #      directory are added to the RPATH.
 #   2. Each program in bin/ is a wrapper (makeWrapper's wrapProgram; the
@@ -24,6 +24,7 @@
   autoPatchelfHook,
   makeWrapper,
   alsa-lib,
+  dbus,
   addDriverRunpath,
   pkgs,
   versions,
@@ -74,6 +75,7 @@ else
       ];
       buildInputs = [
         alsa-lib
+        (lib.getLib dbus)
         (lib.getLib stdenv.cc.cc)
       ];
       # dlopened, so autoPatchelf adds them to the RPATH of every binary.

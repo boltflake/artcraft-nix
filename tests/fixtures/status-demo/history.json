@@ -1,15 +1,15 @@
 {
  "commits": [
   {
-   "commit": "524ec94493805e1af02fe9e0e62f97f5c1d698fc",
+   "commit": "c4a4505002c6df261b3184a9da4bc1ca49861422",
    "at": "2026-11-08T09:00:00.000Z",
    "message": "Pin every repository\n\nThe first pins, through branch CI.",
    "files": {
     "versions/nixpkgs-stable.json": {
      "name": "nixpkgs-stable",
-     "channel": "nixos-26.05",
-     "rev": "94c3211b0ee8ba969a3f12eb4aff8ba0f72971dd",
-     "narHash": "sha256-IEuDsf80ubivfpidbRsIm30HVo7PZIdZt1stRsbaY4Y="
+     "channel": "nixos-26.11",
+     "rev": "02a9f7a576edafdffba565cbfd9fabf5996e88f6",
+     "narHash": "sha256-uL+VwtefSFGHFkQv2/jqwzHQB7WsnK2KZAVAA5dggV8="
     },
     "versions/photocraft.json": {
      "repo": "photocraft",
@@ -1254,7 +1254,7 @@
    }
   },
   {
-   "commit": "468757552166d6802a835c1afb925d60c847b77a",
+   "commit": "727813fbdf811a61aa831bd1261ca5abb468e3a4",
    "at": "2026-11-09T11:56:38.000Z",
    "message": "Update materialcraft 0.3.0\n\nArtcraft-Release: 2026.11.09.1\nArtcraft-Queue: 11\nArtcraft-Waited: 0\n",
    "files": {
@@ -1329,7 +1329,7 @@
    }
   },
   {
-   "commit": "1e28646ca44419ce20d3d5a5188d9263ab4dea79",
+   "commit": "478caed55d8d36c45b55d54e34e08b4daac0dd13",
    "at": "2026-11-09T12:04:13.000Z",
    "message": "Update filmcraft 0.19.0, texturecraft 0.5.0, soundcraft 0.19.0, deckcraft 0.17.0, gridcraft 0.18.0\n\nArtcraft-Release: 2026.11.09.2\nArtcraft-Queue: 24\nArtcraft-Waited: 135\n",
    "files": {
@@ -1676,7 +1676,7 @@
    }
   },
   {
-   "commit": "7c5fffe8ebdb7c9061f7cf3c3c6de24daa9c2a82",
+   "commit": "3cd14dc28df8c9904c15b17b289b5b261b5b7abb",
    "at": "2026-11-09T12:11:46.000Z",
    "message": "Update lightcraft 0.20.0, designcraft 0.19.0, cadcraft 0.19.0\n\nArtcraft-Release: 2026.11.09.3\nArtcraft-Queue: 41\nArtcraft-Waited: 138\n",
    "files": {
@@ -1887,7 +1887,7 @@
    }
   },
   {
-   "commit": "e6029a11f4aef5eed5bb74416376b77722b09d63",
+   "commit": "b72b88ad3cb978cb51c922db8224a1846cd943c9",
    "at": "2026-11-09T12:19:27.000Z",
    "message": "Update vectorcraft 0.23.0, pdfcraft 0.20.0, effectcraft 0.23.0, wordcraft 0.17.0\n\nArtcraft-Release: 2026.11.09.4\nArtcraft-Queue: 33\nArtcraft-Waited: 78\n",
    "files": {
@@ -2194,7 +2194,7 @@
    }
   },
   {
-   "commit": "7aa22fe5b30e23f0d5cea6390eb63dab6e015763",
+   "commit": "d19cb227c78c847db02cfc51baec3d961ebef9cb",
    "at": "2026-11-09T12:26:56.000Z",
    "message": "Update photocraft 0.22.0\n\nArtcraft-Release: 2026.11.09.5\nArtcraft-Queue: 19\nArtcraft-Waited: 45\n",
    "files": {
@@ -2269,7 +2269,7 @@
    }
   },
   {
-   "commit": "e83eeeb4a1518b6cd225d48819d8606db789b492",
+   "commit": "13f244703c4eda6a2b8645c64f827e58d759e42d",
    "at": "2026-11-09T12:34:53.000Z",
    "message": "Update figcraft 0.17.0\n\nArtcraft-Release: 2026.11.09.6\nArtcraft-Queue: 19\nArtcraft-Waited: 371\n",
    "files": {
@@ -2372,7 +2372,7 @@
    }
   },
   {
-   "commit": "0b47e1f85dee98a396507a47866dc2ce541b22ad",
+   "commit": "73bf7efd4382e8f586c867385838c12a678c9f8b",
    "at": "2026-11-09T13:04:40.000Z",
    "message": "Update craft-anything 0.6.0\n\nArtcraft-Release: 2026.11.09.7\nArtcraft-Queue: 11\nArtcraft-Waited: 0\n",
    "files": {
@@ -2447,7 +2447,7 @@
    }
   },
   {
-   "commit": "994e37789d455297fb1135bed202bcb408d54ab5",
+   "commit": "db0ce49c6f628d9d0afcb2a71f0b19c5c2dca3f4",
    "at": "2026-11-10T00:57:45.000Z",
    "message": "Update effectcraft 0.23.1\n\nArtcraft-Release: 2026.11.10.1\nArtcraft-Queue: 34\nArtcraft-Waited: 0\n",
    "files": {
@@ -2522,7 +2522,7 @@
    }
   },
   {
-   "commit": "e3a68862fe4a54f581d6560823c5db9a7fcabe31",
+   "commit": "7c0d42f478a44de4a87a1465311b159533cf9d5f",
    "at": "2026-11-11T04:03:14.000Z",
    "message": "Add anicraft\n\nIts first release, pinned with pin.ts through branch CI.\n",
    "files": {
@@ -2597,7 +2597,7 @@
    }
   },
   {
-   "commit": "d541d78d672317de53b54d0b014ffe64ae98fdb3",
+   "commit": "43e1114edec47254e513856f45cabb3683f4252d",
    "at": "2026-11-11T16:15:40.000Z",
    "message": "Update anicraft 0.2.0\n\nArtcraft-Release: 2026.11.11.1\nArtcraft-Queue: 33\nArtcraft-Waited: 0\n",
    "files": {
@@ -2672,7 +2672,7 @@
    }
   },
   {
-   "commit": "55e08a5dc56230206a196454f63f1adf66bd8e21",
+   "commit": "fde3b2a2e9cba226c9b64f404db07e01ffe59b82",
    "at": "2026-11-11T16:23:58.000Z",
    "message": "Update deckcraft 0.18.0\n\nArtcraft-Release: 2026.11.11.2\nArtcraft-Queue: 39\nArtcraft-Waited: 0\n",
    "files": {
@@ -2747,7 +2747,7 @@
    }
   },
   {
-   "commit": "1f35c49ec206d45ba0dbbd310ece1aa2dcd3fb99",
+   "commit": "da934e5696d877d82c544b2fc1582cb43add40dc",
    "at": "2026-11-11T16:32:30.000Z",
    "message": "Update texturecraft 0.6.0\n\nArtcraft-Release: 2026.11.11.3\nArtcraft-Queue: 41\nArtcraft-Waited: 0\n",
    "files": {
@@ -2822,7 +2822,7 @@
    }
   },
   {
-   "commit": "e80ad9070c3b984986494ef87568b85852038142",
+   "commit": "7a799a18cd739ddeab81afb0571f6bc5b5a17f18",
    "at": "2026-11-11T16:40:02.000Z",
    "message": "Update cadcraft 0.20.0\n\nArtcraft-Release: 2026.11.11.4\nArtcraft-Queue: 10\nArtcraft-Waited: 125\n",
    "files": {
@@ -2897,7 +2897,7 @@
    }
   },
   {
-   "commit": "1a73a7a196689e9aa969c64b3a43d92c5d2b3349",
+   "commit": "fc0396c60ac486c72dc777c68baf2ad9f42da4d0",
    "at": "2026-11-11T16:48:03.000Z",
    "message": "Update filmcraft 0.20.0, designcraft 0.20.0\n\nArtcraft-Release: 2026.11.11.5\nArtcraft-Queue: 18\nArtcraft-Waited: 280\n",
    "files": {
@@ -3040,7 +3040,7 @@
    }
   },
   {
-   "commit": "af7e8917839d54f59ca744fdbd50c8671cfc391e",
+   "commit": "40f3e54fddbdcbe81604ef1abb0ea5d69a3c9f5d",
    "at": "2026-11-11T17:02:17.000Z",
    "message": "Update gridcraft 0.19.0\n\nArtcraft-Release: 2026.11.11.6\nArtcraft-Queue: 25\nArtcraft-Waited: 0\n",
    "files": {
@@ -3115,7 +3115,7 @@
    }
   },
   {
-   "commit": "e97199df777b79a594b33668d315bb56e8489a91",
+   "commit": "bb82983adce6a3c63fa61b6df4fcec6709fd5191",
    "at": "2026-11-11T17:10:00.000Z",
    "message": "Update effectcraft 0.24.0\n\nArtcraft-Release: 2026.11.11.7\nArtcraft-Queue: 16\nArtcraft-Waited: 73\n",
    "files": {
@@ -3190,7 +3190,7 @@
    }
   },
   {
-   "commit": "0c5a7ad1a5779305e9739d6dae55067ec664b5ef",
+   "commit": "1941870fb5885ab0e7e17a659210168c90756dce",
    "at": "2026-11-11T17:20:03.000Z",
    "message": "Update materialcraft 0.4.0\n\nArtcraft-Release: 2026.11.11.8\nArtcraft-Queue: 10\nArtcraft-Waited: 0\n",
    "files": {
@@ -3265,7 +3265,7 @@
    }
   },
   {
-   "commit": "8d1b5d8fa2d182fe5cad6a4e2ac13e2699ed9303",
+   "commit": "ba34b84b27cbb3f16c915b5f528f56393879c965",
    "at": "2026-11-11T17:47:06.000Z",
    "message": "Update pdfcraft 0.21.0\n\nArtcraft-Release: 2026.11.11.9\nArtcraft-Queue: 21\nArtcraft-Waited: 0\n",
    "files": {
@@ -3368,7 +3368,7 @@
    }
   },
   {
-   "commit": "c80a184ea4cc375b495b165f67c44e612163804b",
+   "commit": "97361425e61bddf6281454b53192525b8cfa1a35",
    "at": "2026-11-11T19:06:56.000Z",
    "message": "Update vectorcraft 0.24.0\n\nArtcraft-Release: 2026.11.11.10\nArtcraft-Queue: 17\nArtcraft-Waited: 0\n",
    "files": {
@@ -3443,7 +3443,7 @@
    }
   },
   {
-   "commit": "b6276a8c7bb552f6f291bd8a6045aea030b37757",
+   "commit": "b10b0cdc191e6882bc0696a59ce878d64023643f",
    "at": "2026-11-11T19:20:13.000Z",
    "message": "Update wordcraft 0.18.0\n\nArtcraft-Release: 2026.11.11.11\nArtcraft-Queue: 34\nArtcraft-Waited: 0\n",
    "files": {
@@ -3518,7 +3518,7 @@
    }
   },
   {
-   "commit": "03544634201359cb8ab7e933dbaf5149830daaf3",
+   "commit": "0b4a198bd17ffdfb53ba8e8548c643fa231b5218",
    "at": "2026-11-11T21:40:05.000Z",
    "message": "Update lightcraft 0.21.0\n\nArtcraft-Release: 2026.11.11.12\nArtcraft-Queue: 10\nArtcraft-Waited: 0\n",
    "files": {
@@ -3593,7 +3593,7 @@
    }
   },
   {
-   "commit": "5832270735bfaa250b287a9eb2c9a8e8ef2c5069",
+   "commit": "7a879f4739a5ffef1870ec7adefac297abd041fa",
    "at": "2026-11-11T22:06:28.000Z",
    "message": "Update photocraft 0.23.0\n\nArtcraft-Release: 2026.11.11.13\nArtcraft-Queue: 31\nArtcraft-Waited: 0\n",
    "files": {
@@ -3668,7 +3668,7 @@
    }
   },
   {
-   "commit": "f394f5956f6aba69e79432803ff3f1b19dc54650",
+   "commit": "d496cf2232ee6b562cadc8dfcc18a607cb7f9a7c",
    "at": "2026-11-11T22:37:38.000Z",
    "message": "Update soundcraft 0.20.0\n\nArtcraft-Release: 2026.11.11.14\nArtcraft-Queue: 21\nArtcraft-Waited: 0\n",
    "files": {
@@ -3743,7 +3743,7 @@
    }
   },
   {
-   "commit": "913e6ee9d4544aea8d4e623b9b1b0df54727fc15",
+   "commit": "93594af4bac890ae3c50d84ff7447595622306f7",
    "at": "2026-11-11T22:48:00.000Z",
    "message": "Update figcraft 0.18.0\n\nArtcraft-Release: 2026.11.11.15\nArtcraft-Queue: 8\nArtcraft-Waited: 0\n",
    "files": {
@@ -3846,7 +3846,7 @@
    }
   },
   {
-   "commit": "4e8ed73e361c49dc437e00d0f88f69db56904265",
+   "commit": "5eff07efedc173d218acfb0fc9503dd7e5508283",
    "at": "2026-11-12T00:11:34.000Z",
    "message": "Update wordcraft 0.18.1\n\nArtcraft-Release: 2026.11.12.1\nArtcraft-Queue: 16\nArtcraft-Waited: 0\n",
    "files": {
@@ -3921,7 +3921,7 @@
    }
   },
   {
-   "commit": "bbf40e7e8471da6ce81200ad8a4ea0c94746550b",
+   "commit": "a9edcd555af87c3a1be78b5eaecf54dc880e2969",
    "at": "2026-11-12T00:19:42.000Z",
    "message": "Update deckcraft 0.18.1, gridcraft 0.19.1\n\nArtcraft-Release: 2026.11.12.2\nArtcraft-Queue: 42\nArtcraft-Waited: 247\n",
    "files": {
@@ -4064,7 +4064,7 @@
    }
   },
   {
-   "commit": "07d5253567517db266eba48d5ccb1b90e3c9c18d",
+   "commit": "a3a70108d399e1083f89e3c0f81201389a679944",
    "at": "2026-11-12T00:27:15.000Z",
    "message": "Update designcraft 0.20.1\n\nArtcraft-Release: 2026.11.12.3\nArtcraft-Queue: 40\nArtcraft-Waited: 250\n",
    "files": {
@@ -4139,7 +4139,7 @@
    }
   },
   {
-   "commit": "1b8daad31749f8c6da945e48487c0c9ff01f74d2",
+   "commit": "653919a2ee776f641585bcf1154f16856dac8838",
    "at": "2026-11-12T00:35:28.000Z",
    "message": "Update filmcraft 0.20.1, effectcraft 0.24.1, cadcraft 0.20.1\n\nArtcraft-Release: 2026.11.12.4\nArtcraft-Queue: 35\nArtcraft-Waited: 78\n",
    "files": {
@@ -4350,7 +4350,7 @@
    }
   },
   {
-   "commit": "be139ee26ebc7508c96d8bf2a2babcd8eb2e0f34",
+   "commit": "ce0e6bd2cb788c881612a95c504cd074b4e5d00f",
    "at": "2026-11-12T00:50:45.000Z",
    "message": "Update texturecraft 0.6.1\n\nArtcraft-Release: 2026.11.12.5\nArtcraft-Queue: 15\nArtcraft-Waited: 0\n",
    "files": {
@@ -4425,7 +4425,7 @@
    }
   },
   {
-   "commit": "999674652a6c10b64c7dd18a3948b58fc53772cb",
+   "commit": "2b57c5591d5ddef5076622ee5c216171c1a18a09",
    "at": "2026-11-12T00:59:37.000Z",
    "message": "Update materialcraft 0.4.1\n\nArtcraft-Release: 2026.11.12.6\nArtcraft-Queue: 12\nArtcraft-Waited: 0\n",
    "files": {
@@ -4500,7 +4500,7 @@
    }
   },
   {
-   "commit": "1c94f12f28d5498d26d5f6aaabb195081fab7ad6",
+   "commit": "121a5ea944792fb2887e666f47756632dc4ade91",
    "at": "2026-11-12T01:07:16.000Z",
    "message": "Update soundcraft 0.20.1\n\nArtcraft-Release: 2026.11.12.7\nArtcraft-Queue: 28\nArtcraft-Waited: 169\n",
    "files": {
@@ -4575,7 +4575,7 @@
    }
   },
   {
-   "commit": "6034db53878f752c78031f0fbf2f385ba73b18c8",
+   "commit": "bea4594a8aaeba67c96296e4d8e9858a1ca1d0d6",
    "at": "2026-11-12T01:28:08.000Z",
    "message": "Update figcraft 0.18.1\n\nArtcraft-Release: 2026.11.12.8\nArtcraft-Queue: 11\nArtcraft-Waited: 0\n",
    "files": {
@@ -4678,7 +4678,7 @@
    }
   },
   {
-   "commit": "231d8db224d729516903446fc72b887c7cf15e00",
+   "commit": "6c6ef80c941e0937e549cb3f70439c4e5f9268fe",
    "at": "2026-11-12T01:49:13.000Z",
    "message": "Update craft-anything 0.6.1\n\nArtcraft-Release: 2026.11.12.9\nArtcraft-Queue: 38\nArtcraft-Waited: 0\n",
    "files": {
@@ -4753,7 +4753,7 @@
    }
   },
   {
-   "commit": "19a95dfff07ba842835b1cadaa37606c0724b19a",
+   "commit": "11ebdebd4e5786ccc7a628f8ba3496d3e2c2f144",
    "at": "2026-11-12T01:57:06.000Z",
    "message": "Update anicraft 0.2.1\n\nArtcraft-Release: 2026.11.12.10\nArtcraft-Queue: 17\nArtcraft-Waited: 484\n",
    "files": {
@@ -4828,7 +4828,7 @@
    }
   },
   {
-   "commit": "d7b263e103c7b861e802aefd8f56e446f1a00673",
+   "commit": "3fcf7c59801c895bf8ad2185656fb6be23da49b6",
    "at": "2026-11-12T02:26:01.000Z",
    "message": "Update pdfcraft 0.21.1\n\nArtcraft-Release: 2026.11.12.11\nArtcraft-Queue: 40\nArtcraft-Waited: 0\n",
    "files": {
@@ -4931,7 +4931,7 @@
    }
   },
   {
-   "commit": "cd1649609bc52accfd4a0d3bc33e7e9c88476889",
+   "commit": "ddf9e28047b4a789478ad8c84a6c26ddf091f39b",
    "at": "2026-11-12T05:14:25.000Z",
    "message": "Update vectorcraft 0.24.1\n\nArtcraft-Release: 2026.11.12.12\nArtcraft-Queue: 12\nArtcraft-Waited: 0\n",
    "files": {
@@ -5006,7 +5006,7 @@
    }
   },
   {
-   "commit": "707992fa9529b08ca62c5864f5487b189ede57d8",
+   "commit": "5aab3c8205511e069f3576a64412902056844ab7",
    "at": "2026-11-12T05:21:35.000Z",
    "message": "Update photocraft 0.23.1, lightcraft 0.21.1\n\nArtcraft-Release: 2026.11.12.13\nArtcraft-Queue: 22\nArtcraft-Waited: 400\n",
    "files": {
@@ -5115,7 +5115,7 @@
    }
   },
   {
-   "commit": "8fa4ee884ddab5daa358d72dd4515db2e149427f",
+   "commit": "54b76ea8b304ea87bc7eb3e42a5ee57861da45ab",
    "at": "2026-11-21T08:09:00.000Z",
    "message": "Mark figcraft-server unavailable\n\nIts pinned assets are gone upstream (#40).\n",
    "files": {

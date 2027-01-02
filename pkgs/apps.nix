@@ -1,4 +1,4 @@
-# The per-app entries pkgs/craft-app.nix builds the 17 Craft Apps from, one
+# The per-app entries pkgs/craft-app.nix builds the 18 Craft Apps from, one
 # per repository. docs/acceptance-matrix.md has the evidence for each field,
 # and the checks hold the packages to them:
 #
@@ -182,6 +182,14 @@ in
     craft-anything = app "craft-anything" {
       summary = "Find out how any software works, then craft your own";
       withMime = false;
+    };
+    stencilcraft = app "stencilcraft" {
+      summary = "Prepare vector paths, kerf compensation, tiling, and cutter jobs";
+      dlopen = [ "fontconfig" ];
+      smoke = {
+        kind = "window";
+        wmClass = "stencilcraft";
+      };
     };
   };
 }

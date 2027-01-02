@@ -60,7 +60,6 @@ const upstream: Record<string, any[]> = readJson(join(HERE, "upstream.json"));
 // ---- Pins ----------------------------------------------------------------
 
 const realPins = new Map<string, Pin>(SOURCES.map((s) => [s.repo, readJson(join(ROOT, "versions", `${s.repo}.json`)) as Pin]));
-const realStable = new Map<string, Pin>(SOURCES.map((s) => [s.repo, readJson(join(ROOT, "versions", "stable", `${s.repo}.json`)) as Pin]));
 
 /** A repository's eligible releases, oldest first. */
 function eligible(repo: string): Release[] {
@@ -74,8 +73,8 @@ function eligible(repo: string): Release[] {
 function pinOf(repo: string, r: Release): Pin {
   const source = sourceOf(repo);
   const version = versionOf(source, r.tag)!;
-  const real = realPins.get(repo)!;
-  if (real.version === version) return structuredClone(real);
+  const real = realPins.get(repo);
+  if (real && real.version === version) return structuredClone(real);
   const by = new Map(r.assets.map((a) => [a.name, a]));
   const ref = (name: string) => ({ assetId: Number(by.get(name)!.id), digest: by.get(name)!.digest! });
   const packages: Pin["packages"] = {};
@@ -84,6 +83,13 @@ function pinOf(repo: string, r: Release): Pin {
     (packages[a.pkg] ??= {})[a.system] = { url: downloadUrl(repo, r.tag, a.name), hash: sri(asset.digest!.slice(7)), assetId: Number(asset.id), digest: asset.digest! };
   }
   return { repo, version, tag: r.tag, releaseId: Number(r.id), manifest: ref(MANIFEST), signature: ref(SIGNATURE), packages, released: { at: new Date(r.publishedAt!).toISOString(), kind: "published" } };
+}
+
+/** A repository's newest eligible release in the snapshot, as a pin. */
+function tipPin(repo: string): Pin {
+  const last = eligible(repo).at(-1);
+  if (!last) throw new Error(`${repo}: no eligible release in upstream.json`);
+  return pinOf(repo, last);
 }
 
 // ---- The simulated history -------------------------------------------------
@@ -189,7 +195,7 @@ function scenario(repos: string[], h: ReturnType<typeof history>, demo: boolean)
   // FigCraft's server: its assets confirmed gone on 21 Nov (a publish with
   // no version change, so no release); in the demo, stable's copy too.
   if (has("figcraft")) {
-    const pin = { ...realPins.get("figcraft")!, unavailable: { since: "2026-11-21T08:02:00.000Z", issue: 40, packages: ["figcraft-server"] } };
+    const pin = { ...tipPin("figcraft"), unavailable: { since: "2026-11-21T08:02:00.000Z", issue: 40, packages: ["figcraft-server"] } };
     h.push(Date.parse("2026-11-21T08:09:00Z"), "Mark figcraft-server unavailable\n\nIts pinned assets are gone upstream (#40).\n",
       { "versions/figcraft.json": pin, ...(demo ? { "versions/stable/figcraft.json": pin } : {}) });
   }
@@ -197,7 +203,7 @@ function scenario(repos: string[], h: ReturnType<typeof history>, demo: boolean)
   const read = (i: number) => iso(Date.parse(NOW) - (40 + i * 7) * 1000);
   const repoStates: Record<string, unknown> = {};
   repos.forEach((repo, i) => {
-    const main = realPins.get(repo)!;
+    const main = tipPin(repo);
     const override: Record<string, [string, string]> = {
       photocraft: ["0.23.2", "2026-11-22T13:51:40.000Z"],
       vectorcraft: ["0.24.2", "2026-11-22T13:58:10.000Z"],
@@ -220,7 +226,7 @@ function scenario(repos: string[], h: ReturnType<typeof history>, demo: boolean)
     ...(has("photocraft") ? [{ id: 19_663_004_211, created: "2026-11-22T13:52:02Z", status: "in_progress", inputs: [{ name: "photocraft", version: "0.23.2" }] }] : []),
     ...(has("vectorcraft") ? [{ id: 19_663_201_877, created: "2026-11-22T13:58:31Z", status: "pending", inputs: [] }] : []),
     ...(!demo && has("pdfcraft") ? [{ id: 19_663_004_377, created: "2026-11-22T13:58:10Z", status: "in_progress",
-      inputs: [{ name: "pdfcraft", version: realPins.get("pdfcraft")!.version, fingerprint: `SHA256SUMS.txt=900000001:sha256:${"0".repeat(63)}1` }] }] : []),
+      inputs: [{ name: "pdfcraft", version: tipPin("pdfcraft").version, fingerprint: `SHA256SUMS.txt=900000001:sha256:${"0".repeat(63)}1` }] }] : []),
   ];
   const issues = [
     ...(has("figcraft") ? [{ number: 40, kind: "unavailable", repo: "figcraft", version: "0.18.1" }, { number: 41, kind: "test-failed", repo: "figcraft", version: "0.18.2" }] : []),
@@ -233,11 +239,9 @@ function scenario(repos: string[], h: ReturnType<typeof history>, demo: boolean)
 
 function write(dir: string, repos: string[], demo: boolean) {
   mkdirSync(dir, { recursive: true });
-  const behind = repos.includes("lightcraft") ? { repo: "lightcraft", version: realPins.get("lightcraft")!.version } : null;
+  const behind = repos.includes("lightcraft") ? { repo: "lightcraft", version: tipPin("lightcraft").version } : null;
   const h = history(repos, behind);
   const { health, reads } = scenario(repos, h, demo);
-  // The tip's stable snapshot is today's real one, but for the app kept behind.
-  for (const repo of repos) if (repo !== behind?.repo && JSON.stringify(realStable.get(repo)) !== JSON.stringify(realPins.get(repo))) throw new Error(`${repo}: stable differs today`);
   const meta: Record<string, unknown> = { now: NOW, repo: REPO };
   if (demo) meta.demo = { now: NOW, real: DEMO_REAL, invented: DEMO_INVENTED, sample: SAMPLE } satisfies DemoInfo;
   const json = (name: string, v: unknown) => writeFileSync(join(dir, name), `${JSON.stringify(v, null, 1)}\n`);
@@ -247,7 +251,8 @@ function write(dir: string, repos: string[], demo: boolean) {
   json("meta.json", meta);
 }
 
-const ALL = SOURCES.map((s) => s.repo);
+// upstream.json is a snapshot from 2026-11-22; keep only repositories it covers.
+const ALL = SOURCES.map((s) => s.repo).filter((r) => Object.hasOwn(upstream, r));
 write(HERE, ALL, true);
 write(CHECK, ["photocraft", "pdfcraft", "figcraft", "lightcraft", "materialcraft", "artcraft"], false);
 for (const f of readdirSync(CHECK)) if (f.endsWith(".tmp")) rmSync(join(CHECK, f));

@@ -53,6 +53,7 @@ export const SOURCES: Source[] = [
   app("cadcraft"),
   app("gridcraft"),
   app("craft-anything"),
+  app("stencilcraft"),
   {
     repo: "artcraft",
     tags: /^artcraft-v(\d+)\.(\d+)\.(\d+)$/,
