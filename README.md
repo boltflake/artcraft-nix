@@ -130,16 +130,22 @@ for full details, the flake template and how to revert.
     # apps = [ "photocraft" "pdfcraft" ];
     # excludeApps = [ "artcraft-studio" ];
     # nixpkgs = "stable";
+    # nixGL.enable = true;                # non-NixOS Linux (with `targets.genericLinux.nixGL.packages`)
+    # mcp = {                             # declarative `programs.mcp.servers` (Home Manager 25.11+)
+    #   enable = true;
+    #   root = "/home/alice/artcraft";
+    # };
   };
 }
 ```
 
-Installs apps, `artcraft-nix doctor` and fonts into `home.packages` and
-links `~/.local/share/fonts/artcraft-nix` via `xdg.dataFile` (no root
-needed). Ensure GL/Vulkan drivers are enabled on NixOS
-(`hardware.graphics.enable = true;`), or see below on another distribution.
-Full details and direct `home.packages` usage are in
-[docs/installation.md](docs/installation.md#home-manager).
+Installs apps, `artcraft-nix doctor` and fonts into `home.packages`, links
+`~/.local/share/fonts/artcraft-nix` via `xdg.dataFile` (no root needed),
+and optionally wraps desktop apps/Studio with `nixGL` or registers Craft
+App MCP servers in `programs.mcp.servers`. Ensure GL/Vulkan drivers are
+enabled on NixOS (`hardware.graphics.enable = true;`), or see below on
+another distribution. Full details, options and direct `home.packages`
+usage are in [docs/installation.md](docs/installation.md#home-manager).
 
 </details>
 
@@ -174,14 +180,17 @@ tarballs.
 
 The packages run on any `x86_64` or `aarch64` Linux with Nix, through
 [nixGL](https://github.com/nix-community/nixGL) for your distribution's GL
-and Vulkan drivers:
+and Vulkan drivers — either declaratively in Home Manager
+(`programs.artcraft.nixGL.enable = true;` with
+`targets.genericLinux.nixGL.packages`) or ad hoc:
 
 ```sh
 nix profile install github:boltflake/artcraft-nix#photocraft
 nix run --impure github:nix-community/nixGL -- photocraft
 ```
 
-`artcraft-nix doctor` checks for nixGL and shadowing distribution packages.
+`artcraft-nix doctor` checks for nixGL (both nixGL-wrapped apps on `PATH`
+and shell nixGL variables) and shadowing distribution packages.
 See [docs/installation.md](docs/installation.md#nix-on-another-distribution).
 
 </details>
@@ -304,7 +313,9 @@ two hours old).
 - **Home Manager:** `homeManagerModules.default` offers the same
   `programs.artcraft` options at user scope, except `hostFileBlockAnalytics`
   and `hardware.graphics.enable`, with `fonts.folder` defaulting to
-  `"artcraft"` (`"artcraft"` or `"none"`, under `~/.local/share/fonts`).
+  `"artcraft"` (`"artcraft"` or `"none"`, under `~/.local/share/fonts`),
+  plus `nixGL.enable` and declarative `mcp.enable` / `mcp.root`
+  ([docs/installation.md](docs/installation.md#home-manager)).
 - **Overlay (without the module):** `overlays.default` exposes everything
   under `pkgs.artcraft-nix` and puts each package at top level unless
   nixpkgs has a different program of that name (replacing nixpkgs' own
@@ -397,8 +408,9 @@ exits 1 if a problem is found) and checks:
 - copies outside Nix: Flatpaks (`ai.storyteller.*`), AppImages in
   `~/Applications`, `~/AppImages` and `~/.local/bin`, the ArtCraft Launcher,
   and distribution packages;
-- GL/Vulkan drivers (`/run/opengl-driver`, Vulkan ICDs) or nixGL on other
-  distributions;
+- GL/Vulkan drivers (`/run/opengl-driver`, Vulkan ICDs) or, on other
+  distributions, whether installed apps are wrapped with nixGL or your shell
+  has nixGL drivers set;
 - whether an XDG desktop portal answers on the session bus, or `zenity` is
   on `PATH`, for file dialogs;
 - the module's font folder links under `/usr/local/share/fonts` (NixOS) or

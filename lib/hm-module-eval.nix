@@ -2,7 +2,8 @@
 # lib.evalModules and minimal Home Manager option stubs (so the flake needs
 # no home-manager input): defaults, apps, excludeApps, companions,
 # nixpkgs = "stable", unavailable packages, typos, Darwin behavior,
-# fonts.fontconfig.enable, xdg.dataFile font folder and role-font links.
+# fonts.fontconfig.enable, xdg.dataFile font folder and role-font links,
+# optional nixGL wrapping, and declarative programs.mcp registration.
 {
   lib,
   runCommand,
@@ -60,19 +61,131 @@ let
         type = lib.types.listOf lib.types.str;
         default = [ ];
       };
+      assertions = lib.mkOption {
+        type = lib.types.listOf (
+          lib.types.submodule {
+            options = {
+              assertion = lib.mkOption {
+                type = lib.types.bool;
+              };
+              message = lib.mkOption {
+                type = lib.types.str;
+              };
+            };
+          }
+        );
+        default = [ ];
+      };
     };
   };
 
-  evalWithPkgs =
-    pkgs': module: cfg:
+  # Mirrors Home Manager's nixGL wrapper behavior: preserves package name
+  # (`drvPath` differs) when packages != null, and is identity when null.
+  fakeWrap =
+    pkg:
+    runCommand pkg.name {
+      passthru = {
+        wrappedByNixGL = true;
+        originalDrvPath = pkg.drvPath;
+      };
+    } "mkdir -p $out";
+
+  hmNixGLStub =
+    { config, ... }:
+    {
+      options.targets.genericLinux.nixGL.packages = lib.mkOption {
+        type = lib.types.nullOr (lib.types.attrsOf lib.types.anything);
+        default = null;
+      };
+      options.lib = lib.mkOption {
+        type = lib.types.attrsOf lib.types.anything;
+        default = { };
+      };
+      config.lib.nixGL.wrap =
+        pkg: if config.targets.genericLinux.nixGL.packages == null then pkg else fakeWrap pkg;
+    };
+
+  hmLegacyNixGLStub =
+    { config, ... }:
+    {
+      options.nixGL.packages = lib.mkOption {
+        type = lib.types.nullOr (lib.types.attrsOf lib.types.anything);
+        default = null;
+      };
+      options.lib = lib.mkOption {
+        type = lib.types.attrsOf lib.types.anything;
+        default = { };
+      };
+      config.lib.nixGL.wrap = pkg: if config.nixGL.packages == null then pkg else fakeWrap pkg;
+    };
+
+  jsonFormat = pkgs.formats.json { };
+
+  # Mirrors Home Manager 26.05+ typed programs.mcp.servers submodule.
+  hmMcpStub = {
+    options.programs.mcp = {
+      enable = lib.mkEnableOption "MCP servers";
+      servers = lib.mkOption {
+        type = lib.types.attrsOf (
+          lib.types.submodule {
+            freeformType = jsonFormat.type;
+            options = {
+              command = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+              };
+              args = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                default = [ ];
+              };
+              env = lib.mkOption {
+                type = lib.types.attrsOf lib.types.anything;
+                default = { };
+              };
+              url = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+              };
+              headers = lib.mkOption {
+                type = lib.types.attrsOf lib.types.str;
+                default = { };
+              };
+              enabled = lib.mkOption {
+                type = lib.types.nullOr lib.types.bool;
+                default = null;
+              };
+            };
+          }
+        );
+        default = { };
+      };
+    };
+  };
+
+  # Mirrors Home Manager 25.11 freeform jsonFormat.type for programs.mcp.servers.
+  hmMcp2511Stub = {
+    options.programs.mcp = {
+      enable = lib.mkEnableOption "MCP servers";
+      servers = lib.mkOption {
+        inherit (jsonFormat) type;
+        default = { };
+      };
+    };
+  };
+
+  evalWith =
+    extraModules: pkgs': module: cfg:
     (lib.evalModules {
       modules = [
         hmStub
         { _module.args.pkgs = pkgs'; }
         module
         cfg
-      ];
+      ]
+      ++ extraModules;
     }).config;
+
+  evalWithPkgs = evalWith [ ];
 
   outputsFor =
     ours':
@@ -86,6 +199,9 @@ let
 
   moduleFor = ours': (outputsFor ours').homeManagerModules.default;
   eval = evalWithPkgs pkgs (moduleFor set);
+  evalFull = evalWith [ hmNixGLStub hmMcpStub ] pkgs (moduleFor set);
+  evalMcp2511 = evalWith [ hmMcp2511Stub ] pkgs (moduleFor set);
+  evalLegacyNixGL = evalWith [ hmLegacyNixGLStub ] pkgs (moduleFor set);
 
   pkgsUnfree = import pkgs.path {
     inherit system;
@@ -174,7 +290,12 @@ let
   );
 
   on = cfg: eval (lib.recursiveUpdate stableOpt cfg);
+  onFull = cfg: evalFull (lib.recursiveUpdate stableOpt cfg);
+  onMcp2511 = cfg: evalMcp2511 (lib.recursiveUpdate stableOpt cfg);
+  onLegacyNixGL = cfg: evalLegacyNixGL (lib.recursiveUpdate stableOpt cfg);
   onUnfree = cfg: evalUnfree (lib.recursiveUpdate stableOpt cfg);
+  failedAssertions = config: builtins.filter (a: !a.assertion) config.assertions;
+  pkgNamed = config: n: lib.findFirst (p: lib.getName p == n) null config.home.packages;
   doctorOnly =
     apps: excludeApps:
     let
@@ -450,6 +571,449 @@ let
           programs.artcraft.enable = true;
           programs.artcraft.fonts.folder = "all";
         }).xdg.dataFile;
+
+    # nixGL
+    "nixGL: off by default even when targets.genericLinux.nixGL.packages is set" =
+      let
+        c = onFull {
+          programs.artcraft.enable = true;
+          programs.artcraft.apps = [
+            someApp
+            "artcraft-studio"
+            "pdfcraft-cli"
+          ];
+          targets.genericLinux.nixGL.packages = {
+            nixGLIntel = pkgs.hello;
+          };
+        };
+      in
+      (pkgNamed c someApp).drvPath == ours.${someApp}.drvPath
+      && (pkgNamed c "artcraft-studio").drvPath == ours.artcraft-studio.drvPath
+      && (pkgNamed c "pdfcraft-cli").drvPath == ours.pdfcraft-cli.drvPath
+      && (pkgNamed c "artcraft-nix").drvPath == ours.doctor.drvPath
+      && !builtins.any (w: lib.hasInfix "nixGL" w) c.warnings;
+
+    "nixGL: enabled with HM packages wraps desktop apps and Studio, leaves companions and doctor unwrapped" =
+      let
+        c = onFull {
+          programs.artcraft = {
+            enable = true;
+            apps = [
+              someApp
+              "artcraft-studio"
+              "pdfcraft-cli"
+              "figcraft-server"
+            ];
+            nixGL.enable = true;
+          };
+          targets.genericLinux.nixGL.packages = {
+            nixGLIntel = pkgs.hello;
+          };
+        };
+        appPkg = pkgNamed c someApp;
+        studioPkg = pkgNamed c "artcraft-studio";
+        pdfCliPkg = pkgNamed c "pdfcraft-cli";
+        serverPkg = pkgNamed c "figcraft-server";
+        doctorPkg = pkgNamed c "artcraft-nix";
+      in
+      appPkg != null
+      && appPkg.drvPath != ours.${someApp}.drvPath
+      && (appPkg.passthru.wrappedByNixGL or false)
+      && (appPkg.passthru.originalDrvPath or null) == ours.${someApp}.drvPath
+      && studioPkg != null
+      && studioPkg.drvPath != ours.artcraft-studio.drvPath
+      && (studioPkg.passthru.wrappedByNixGL or false)
+      && pdfCliPkg != null
+      && pdfCliPkg.drvPath == ours.pdfcraft-cli.drvPath
+      && serverPkg != null
+      && serverPkg.drvPath == ours.figcraft-server.drvPath
+      && doctorPkg != null
+      && doctorPkg.drvPath == ours.doctor.drvPath
+      && !builtins.any (w: lib.hasInfix "nixGL" w) c.warnings;
+
+    "nixGL: enabled with null targets.genericLinux.nixGL.packages warns and installs unwrapped" =
+      let
+        c = onFull {
+          programs.artcraft = {
+            enable = true;
+            apps = [ someApp ];
+            nixGL.enable = true;
+          };
+        };
+      in
+      (pkgNamed c someApp).drvPath == ours.${someApp}.drvPath
+      && builtins.any (
+        w: lib.hasInfix "targets.genericLinux.nixGL.packages" w && lib.hasInfix "unwrapped" w
+      ) c.warnings;
+
+    "nixGL: legacy HM 25.05 nixGL.packages wraps when set and warns when null" =
+      let
+        wrapped = onLegacyNixGL {
+          programs.artcraft = {
+            enable = true;
+            apps = [ someApp ];
+            nixGL.enable = true;
+          };
+          nixGL.packages = {
+            nixGLIntel = pkgs.hello;
+          };
+        };
+        unconfigured = onLegacyNixGL {
+          programs.artcraft = {
+            enable = true;
+            apps = [ someApp ];
+            nixGL.enable = true;
+          };
+        };
+      in
+      (pkgNamed wrapped someApp).drvPath != ours.${someApp}.drvPath
+      && !builtins.any (w: lib.hasInfix "nixGL" w) wrapped.warnings
+      && (pkgNamed unconfigured someApp).drvPath == ours.${someApp}.drvPath
+      && builtins.any (w: lib.hasInfix "`nixGL.packages` is null" w) unconfigured.warnings;
+
+    "nixGL: enabled without config.lib.nixGL.wrap warns and installs unwrapped" =
+      let
+        c = on {
+          programs.artcraft = {
+            enable = true;
+            apps = [ someApp ];
+            nixGL.enable = true;
+          };
+        };
+      in
+      (pkgNamed c someApp).drvPath == ours.${someApp}.drvPath
+      && builtins.any (w: lib.hasInfix "config.lib.nixGL.wrap" w) c.warnings;
+
+    # MCP
+    "mcp: off by default leaves programs.mcp untouched even with invalid root" =
+      let
+        c = onFull {
+          programs.artcraft = {
+            enable = true;
+            mcp.root = "relative/path";
+          };
+        };
+      in
+      !c.programs.mcp.enable
+      && c.programs.mcp.servers == { }
+      && c.assertions == [ ]
+      && !builtins.any (w: lib.hasInfix "programs.artcraft.mcp" w) c.warnings;
+
+    "mcp: enabled with root registers every available Craft App with verified flags and skips Studio" =
+      let
+        c = onFull {
+          programs.artcraft = {
+            enable = true;
+            mcp = {
+              enable = true;
+              root = "/tmp/artcraft";
+            };
+          };
+        };
+        expectedApps = sorted (builtins.filter available names.appNames);
+        s = c.programs.mcp.servers;
+      in
+      c.programs.mcp.enable
+      && failedAssertions c == [ ]
+      && sorted (builtins.attrNames s) == expectedApps
+      && !(s ? artcraft-studio)
+      && s.wordcraft.command == "${ours.wordcraft}/bin/wordcraft-cli"
+      &&
+        s.wordcraft.args == [
+          "mcp"
+          "--headless"
+          "--automation-read-root"
+          "/tmp/artcraft"
+          "--automation-write-root"
+          "/tmp/artcraft"
+        ]
+      && s.craft-anything.command == "${ours.craft-anything}/bin/craft-anything-cli"
+      &&
+        s.craft-anything.args == [
+          "mcp"
+          "--restricted"
+          "--automation-read-root"
+          "/tmp/artcraft"
+          "--automation-write-root"
+          "/tmp/artcraft"
+        ]
+      &&
+        s.cadcraft.args == [
+          "mcp"
+          "--headless"
+          "--automation-read-root"
+          "/tmp/artcraft"
+          "--automation-write-root"
+          "/tmp/artcraft"
+        ]
+      &&
+        s.pdfcraft.args == [
+          "mcp"
+          "--automation-read-root"
+          "/tmp/artcraft"
+          "--automation-write-root"
+          "/tmp/artcraft"
+        ]
+      &&
+        s.soundcraft.args == [
+          "mcp"
+          "--automation-read-root"
+          "/tmp/artcraft"
+          "--automation-write-root"
+          "/tmp/artcraft"
+        ]
+      && s.filmcraft.args == [ "mcp" ]
+      && s.gridcraft.args == [ "mcp" ]
+      && s.stencilcraft.args == [ "mcp" ]
+      &&
+        s.lightcraft.args == [
+          "mcp"
+          "--headless"
+        ]
+      && builtins.any (
+        w:
+        lib.hasInfix "filmcraft, gridcraft, lightcraft, stencilcraft" w
+        && lib.hasInfix "does not restrict" w
+      ) c.warnings;
+
+    "mcp: missing root fails assertion when a root-requiring app is selected" =
+      let
+        c = onFull {
+          programs.artcraft = {
+            enable = true;
+            apps = [
+              "photocraft"
+              "wordcraft"
+              "gridcraft"
+            ];
+            mcp.enable = true;
+          };
+        };
+        bad = failedAssertions c;
+      in
+      builtins.length bad == 1
+      && lib.hasInfix "photocraft, wordcraft" (builtins.head bad).message
+      && c.programs.mcp.servers.photocraft.command == "${ours.photocraft}/bin/photocraft-cli";
+
+    "mcp: non-absolute root fails assertion" =
+      let
+        rel = onFull {
+          programs.artcraft = {
+            enable = true;
+            apps = [ "pdfcraft" ];
+            mcp = {
+              enable = true;
+              root = "relative/dir";
+            };
+          };
+        };
+        tilde = onFull {
+          programs.artcraft = {
+            enable = true;
+            apps = [ "pdfcraft" ];
+            mcp = {
+              enable = true;
+              root = "~/artcraft";
+            };
+          };
+        };
+      in
+      builtins.length (failedAssertions rel) == 1
+      && lib.hasInfix "absolute path" (builtins.head (failedAssertions rel)).message
+      && builtins.length (failedAssertions tilde) == 1
+      && lib.hasInfix "absolute path" (builtins.head (failedAssertions tilde)).message;
+
+    "mcp: root is optional when only root-optional or root-unsupported apps are selected" =
+      let
+        c = onFull {
+          programs.artcraft = {
+            enable = true;
+            apps = [
+              "pdfcraft"
+              "gridcraft"
+              "lightcraft"
+              "effectcraft"
+            ];
+            mcp.enable = true;
+          };
+        };
+        s = c.programs.mcp.servers;
+      in
+      failedAssertions c == [ ]
+      && c.programs.mcp.enable
+      && s.pdfcraft.args == [ "mcp" ]
+      && s.gridcraft.args == [ "mcp" ]
+      &&
+        s.lightcraft.args == [
+          "mcp"
+          "--headless"
+        ]
+      &&
+        s.effectcraft.args == [
+          "mcp"
+          "--headless"
+        ]
+      && !builtins.any (w: lib.hasInfix "programs.artcraft.mcp:" w) c.warnings;
+
+    "mcp: pdfcraft-cli falls back to pdfcraft server, and desktop pdfcraft wins when both are selected" =
+      let
+        cliOnly = onFull {
+          programs.artcraft = {
+            enable = true;
+            apps = [
+              "pdfcraft-cli"
+              "figcraft-server"
+            ];
+            mcp.enable = true;
+          };
+        };
+        both = onFull {
+          programs.artcraft = {
+            enable = true;
+            apps = [
+              "pdfcraft"
+              "pdfcraft-cli"
+            ];
+            mcp.enable = true;
+          };
+        };
+      in
+      failedAssertions cliOnly == [ ]
+      && builtins.attrNames cliOnly.programs.mcp.servers == [ "pdfcraft" ]
+      && cliOnly.programs.mcp.servers.pdfcraft.command == "${ours.pdfcraft-cli}/bin/pdfcraft-cli"
+      && failedAssertions both == [ ]
+      && builtins.attrNames both.programs.mcp.servers == [ "pdfcraft" ]
+      && both.programs.mcp.servers.pdfcraft.command == "${ours.pdfcraft}/bin/pdfcraft-cli";
+
+    "mcp: Studio and figcraft-server alone register nothing and leave programs.mcp.enable off" =
+      let
+        c = onFull {
+          programs.artcraft = {
+            enable = true;
+            apps = [
+              "artcraft-studio"
+              "figcraft-server"
+            ];
+            mcp.enable = true;
+          };
+        };
+      in
+      failedAssertions c == [ ] && !c.programs.mcp.enable && c.programs.mcp.servers == { };
+
+    "mcp: unavailable and excluded apps are omitted from programs.mcp.servers" =
+      let
+        c = evalWith [ hmMcpStub ] pkgs (moduleFor marked) (
+          lib.recursiveUpdate stableOpt {
+            programs.artcraft = {
+              enable = true;
+              apps = [
+                "gridcraft"
+                "photocraft"
+                "pdfcraft"
+              ];
+              excludeApps = [ "photocraft" ];
+              mcp.enable = true;
+            };
+          }
+        );
+      in
+      failedAssertions c == [ ] && builtins.attrNames c.programs.mcp.servers == [ "pdfcraft" ];
+
+    "mcp + nixGL: MCP server commands point to unwrapped packages even when home.packages is wrapped" =
+      let
+        c = onFull {
+          programs.artcraft = {
+            enable = true;
+            apps = [ "photocraft" ];
+            nixGL.enable = true;
+            mcp = {
+              enable = true;
+              root = "/tmp/artcraft";
+            };
+          };
+          targets.genericLinux.nixGL.packages = {
+            nixGLIntel = pkgs.hello;
+          };
+        };
+        homePhoto = pkgNamed c "photocraft";
+      in
+      failedAssertions c == [ ]
+      && homePhoto.drvPath != ours.photocraft.drvPath
+      && c.programs.mcp.servers.photocraft.command == "${ours.photocraft}/bin/photocraft-cli";
+
+    "mcp: user can override server args without list concatenation and can force programs.mcp.enable = false (HM 26.05+ and 25.11)" =
+      let
+        checkOverride =
+          runner:
+          let
+            c = runner {
+              programs.artcraft = {
+                enable = true;
+                apps = [ "photocraft" ];
+                mcp = {
+                  enable = true;
+                  root = "/tmp/artcraft";
+                };
+              };
+              programs.mcp = {
+                enable = false;
+                servers.photocraft.args = [
+                  "mcp"
+                  "--bridge"
+                  "9877"
+                ];
+              };
+            };
+          in
+          failedAssertions c == [ ]
+          && !c.programs.mcp.enable
+          && c.programs.mcp.servers.photocraft.command == "${ours.photocraft}/bin/photocraft-cli"
+          &&
+            c.programs.mcp.servers.photocraft.args == [
+              "mcp"
+              "--bridge"
+              "9877"
+            ]
+          && builtins.any (w: lib.hasInfix "`programs.mcp.enable` is false" w) c.warnings;
+      in
+      checkOverride onFull && checkOverride onMcp2511;
+
+    "mcp: older Home Manager without programs.mcp evaluates cleanly when off and fails assertion when on" =
+      let
+        off = on {
+          programs.artcraft.enable = true;
+        };
+        enabled = on {
+          programs.artcraft = {
+            enable = true;
+            apps = [ "photocraft" ];
+            mcp.enable = true;
+          };
+        };
+        bad = failedAssertions enabled;
+      in
+      off.assertions == [ ]
+      && builtins.length bad == 1
+      && lib.hasInfix "25.11" (builtins.head bad).message;
+
+    "disabled on Darwin with nixGL and mcp enabled still evaluates cleanly" =
+      let
+        c = evalWith [ hmNixGLStub hmMcpStub ] darwinPkgs self.homeManagerModules.default {
+          programs.artcraft = {
+            enable = false;
+            nixGL.enable = true;
+            mcp = {
+              enable = true;
+              root = "/tmp/artcraft";
+            };
+          };
+        };
+      in
+      c.home.packages == [ ]
+      && !c.programs.mcp.enable
+      && c.programs.mcp.servers == { }
+      && c.assertions == [ ]
+      && c.warnings == [ ];
   };
   failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) cases);
 in

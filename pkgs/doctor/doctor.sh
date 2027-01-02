@@ -45,11 +45,153 @@ onPath() {
     fi
   done
 }
-# Whether a resolved program is one of this flake's wrappers: in the store,
-# and setting the managed-update variables that only artcraft-nix sets.
-ours() {
+# Whether a resolved program is directly one of this flake's wrappers: in the
+# store, and setting the managed-update variables that only artcraft-nix sets.
+hasMarker() {
   case $1 in /nix/store/*) ;; *) return 1 ;; esac
-  grep -qs 'CRAFT_UPDATE_MANAGED_BY' "$1"
+  [ -f "$1" ] && [ -r "$1" ] && grep -qs 'CRAFT_UPDATE_MANAGED_BY' "$1"
+}
+
+# Split one shell command line into words in `words`, honoring single/double
+# quotes and backslash escapes and stopping at an unquoted `#`, `;`, `|` or `&`.
+splitExecLine() {
+  local line=$1 i=0 len=${#1} ch q="" tok="" inTok=0
+  words=()
+  while [ "$i" -lt "$len" ]; do
+    ch=${line:i:1}
+    i=$((i + 1))
+    if [ -n "$q" ]; then
+      if [ "$q" = "'" ]; then
+        if [ "$ch" = "'" ]; then q=""; else tok+=$ch; fi
+      else
+        if [ "$ch" = '"' ]; then
+          q=""
+        elif [ "$ch" = "\\" ] && [ "$i" -lt "$len" ]; then
+          tok+=${line:i:1}
+          i=$((i + 1))
+        else
+          tok+=$ch
+        fi
+      fi
+    else
+      case $ch in
+        ' ' | $'\t')
+          if [ "$inTok" = 1 ]; then
+            words+=("$tok")
+            tok=""
+            inTok=0
+          fi
+          ;;
+        "'" | '"')
+          q=$ch
+          inTok=1
+          ;;
+        "\\")
+          inTok=1
+          if [ "$i" -lt "$len" ]; then
+            tok+=${line:i:1}
+            i=$((i + 1))
+          fi
+          ;;
+        '#' | ';' | '|' | '&')
+          break
+          ;;
+        *)
+          tok+=$ch
+          inTok=1
+          ;;
+      esac
+    fi
+  done
+  [ "$inTok" = 1 ] && words+=("$tok")
+}
+
+# Resolve $1 (for command basename $2) to "<viaNixGL>\t<target>" when $1 is
+# directly ours or a Nix-store wrapper script (such as Home Manager's
+# config.lib.nixGL.wrap) whose `exec` invocation delegates to ours.
+# viaNixGL is 1 only when `exec` runs a `/nix/store/*` nixGL*/nixVulkan*
+# executable with our binary as its target.
+resolveOurs() {
+  local p=$1 b=$2 magic="" line trimmed idx cmd base candidate resolved
+  if hasMarker "$p"; then
+    printf '0\t%s\n' "$p"
+    return 0
+  fi
+  case $p in /nix/store/*) ;; *) return 1 ;; esac
+  [ -f "$p" ] && [ -r "$p" ] || return 1
+  IFS= read -r -n 2 magic < "$p" 2>/dev/null || true
+  [ "$magic" = '#!' ] || return 1
+  local words=() self=$p
+  while IFS= read -r line || [ -n "$line" ]; do
+    trimmed=${line#"${line%%[![:space:]]*}"}
+    case $trimmed in
+      exec\ * | exec$'\t'*) ;;
+      *) continue ;;
+    esac
+    splitExecLine "$trimmed"
+    [ "${#words[@]}" -ge 2 ] || continue
+    [ "${words[0]}" = "exec" ] || continue
+    idx=1
+    while [ "$idx" -lt "${#words[@]}" ]; do
+      case ${words[$idx]} in
+        -a) idx=$((idx + 2)) ;;
+        -c | -l) idx=$((idx + 1)) ;;
+        --)
+          idx=$((idx + 1))
+          break
+          ;;
+        *'>' | *'<' | *'>&' | *'<&')
+          # Redirection operator whose target is the next word (e.g. `2> /dev/null`).
+          idx=$((idx + 2))
+          ;;
+        *'>'* | *'<'*)
+          # Redirection token with attached target (e.g. `2>/dev/null`, `2>&1`).
+          idx=$((idx + 1))
+          ;;
+        *) break ;;
+      esac
+    done
+    # Pure fd-redirection `exec` (no command word): keep scanning.
+    [ "$idx" -lt "${#words[@]}" ] || continue
+    cmd=${words[$idx]}
+    case $cmd in /nix/store/*) ;; *) return 1 ;; esac
+    base=$(basename -- "$cmd")
+    if [ "$base" = "$b" ] && [ "$cmd" != "$self" ]; then
+      resolved=$(readlink -f -- "$cmd" 2>/dev/null || printf '%s' "$cmd")
+      if hasMarker "$resolved"; then
+        printf '0\t%s\n' "$resolved"
+        return 0
+      fi
+      return 1
+    elif [[ $base == nixGL* || $base == nixVulkan* ]]; then
+      [ -x "$cmd" ] && [ ! -d "$cmd" ] || return 1
+      idx=$((idx + 1))
+      while [ "$idx" -lt "${#words[@]}" ]; do
+        candidate=${words[$idx]}
+        case $candidate in
+          -- | -*) idx=$((idx + 1)) ;;
+          *) break ;;
+        esac
+      done
+      [ "$idx" -lt "${#words[@]}" ] || return 1
+      candidate=${words[$idx]}
+      case $candidate in /nix/store/*) ;; *) return 1 ;; esac
+      if [ "$candidate" != "$self" ] && [ "$(basename -- "$candidate")" = "$b" ]; then
+        resolved=$(readlink -f -- "$candidate" 2>/dev/null || printf '%s' "$candidate")
+        if hasMarker "$resolved"; then
+          printf '1\t%s\n' "$resolved"
+          return 0
+        fi
+      fi
+      return 1
+    fi
+    return 1
+  done < "$p"
+  return 1
+}
+
+ours() {
+  resolveOurs "$1" "$2" >/dev/null
 }
 
 # A program can come from more than one package. Keep declaration order
@@ -67,20 +209,32 @@ while read -r name version store bins; do
 done <<< "$PACKAGES"
 
 section "The apps on PATH"
-installed=0 desktop=0
+installed=0 desktop=0 guiWrapped=0 guiUnwrapped=0
 for b in "${programs[@]}"; do
   mapfile -t found < <(onPath "$b")
   [ ${#found[@]} -gt 0 ] || continue
   installed=$((installed + 1))
   first=${found[0]#*$'\t'}
   shown=${found[0]%%$'\t'*}
-  v=${first#/nix/store/*-}
+  resolvedInfo=""
+  inner=""
+  isNixGL=0
+  if resolvedInfo=$(resolveOurs "$first" "$b"); then
+    isOurs=1
+    isNixGL=${resolvedInfo%%$'\t'*}
+    inner=${resolvedInfo#*$'\t'}
+    target=$inner
+  else
+    isOurs=0
+    target=$first
+  fi
+  v=${target#/nix/store/*-}
   v=${v%%/*}
   # Match the resolved wrapper, or its package name for a different build.
   # For an unknown copy prefer the package named after the command.
   name="" fallback=""
   for candidate in ${providers[$b]}; do
-    if [ "$first" = "${stores[$candidate]}/bin/$b" ]; then
+    if [ "$target" = "${stores[$candidate]}/bin/$b" ]; then
       name=$candidate
       break
     fi
@@ -90,16 +244,38 @@ for b in "${programs[@]}"; do
   name=${name:-$fallback}
   store=${stores[$name]}
   version=${versions[$name]}
-  [[ " $COMPANIONS " == *" $name "* ]] || desktop=1
-  if ours "$first"; then
-    if [ "$first" = "$store/bin/$b" ]; then
-      ok "$b: artcraft-nix's ($name $version)"
+  isGui=0
+  if [[ " $COMPANIONS " != *" $name "* ]]; then
+    desktop=1
+    [[ $b == *-cli ]] || isGui=1
+  fi
+  if [ "$isOurs" = 1 ]; then
+    wrapNote=""
+    if [ "$inner" != "$first" ]; then
+      if [ "$isNixGL" = 1 ]; then
+        wrapNote=", wrapped with nixGL"
+      else
+        wrapNote=", wrapped"
+      fi
+    fi
+    if [ "$isGui" = 1 ]; then
+      if [ "$isNixGL" = 1 ]; then
+        guiWrapped=$((guiWrapped + 1))
+      else
+        guiUnwrapped=$((guiUnwrapped + 1))
+      fi
+    fi
+    if [ "$inner" = "$store/bin/$b" ]; then
+      ok "$b: artcraft-nix's ($name $version$wrapNote)"
     else
-      ok "$b: artcraft-nix's (${v}; this doctor knows $name $version)"
+      ok "$b: artcraft-nix's (${v}${wrapNote}; this doctor knows $name $version)"
     fi
   else
+    if [ "$isGui" = 1 ]; then
+      guiUnwrapped=$((guiUnwrapped + 1))
+    fi
     shadowed=
-    for extra in "${found[@]:1}"; do ours "${extra#*$'\t'}" && shadowed=${extra%%$'\t'*}; done
+    for extra in "${found[@]:1}"; do ours "${extra#*$'\t'}" "$b" && shadowed=${extra%%$'\t'*}; done
     case $first in
       /nix/store/*) what="another Nix package's (nixpkgs packages some of the apps too)" ;;
       *) what="not from Nix (a deb, rpm, AppImage or manual install)" ;;
@@ -113,7 +289,7 @@ for b in "${programs[@]}"; do
   fi
   for extra in "${found[@]:1}"; do
     p=${extra#*$'\t'}
-    ours "$p" || note "$b: another copy further down PATH, at ${extra%%$'\t'*} ($p)"
+    ours "$p" "$b" || note "$b: another copy further down PATH, at ${extra%%$'\t'*} ($p)"
   done
 done
 [ "$installed" -gt 0 ] || note "no ArtCraft app is on PATH (install one with the module, or try one with nix run github:boltflake/artcraft-nix#photocraft)"
@@ -210,6 +386,10 @@ else
   if [ -n "${NIXGL:-}" ] || [[ ${LD_LIBRARY_PATH:-} == *nixGL* ]] || [[ ${__EGL_VENDOR_LIBRARY_FILENAMES:-} == *nixGL* ]] || [[ ${__EGL_VENDOR_LIBRARY_DIRS:-} == *nixGL* ]] \
     || [[ ${LIBGL_DRIVERS_PATH:-} == /nix/store/* ]] || [[ ${__EGL_VENDOR_LIBRARY_FILENAMES:-} == /nix/store/* ]]; then
     ok "this shell has GL drivers from the Nix store set, as nixGL sets them"
+  elif [ "$guiWrapped" -gt 0 ] && [ "$guiUnwrapped" = 0 ]; then
+    ok "desktop apps on PATH are wrapped with nixGL"
+  elif [ "$guiWrapped" -gt 0 ]; then
+    note "not NixOS: some desktop apps on PATH are wrapped with nixGL and others aren't; enable programs.artcraft.nixGL.enable or start unwrapped apps through nixGL (see the README, \"Nix on another distribution\")"
   else
     # The doctor itself runs from a plain shell: a reminder, not a problem.
     note "not NixOS: start the apps through nixGL, or they can't load your system's GL and Vulkan drivers (see the README, \"Nix on another distribution\")"

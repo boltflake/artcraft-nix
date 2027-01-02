@@ -95,6 +95,19 @@ enable `programs.artcraft`:
     # apps = [ "photocraft" "pdfcraft" ]; # install only these (companions too: "pdfcraft-cli", "figcraft-server")
     # excludeApps = [ "artcraft-studio" ];# or leave some out
     # nixpkgs = "stable";                 # NixOS stable's libraries (default: unstable)
+
+    # Non-NixOS Linux: wrap desktop apps and Studio via Home Manager's nixGL
+    # (also set `targets.genericLinux.nixGL.packages` in your HM config)
+    # nixGL.enable = true;
+
+    # Declarative MCP server registration (Home Manager 25.11+):
+    # registers `<app>-cli mcp` in `programs.mcp.servers` (wire into clients
+    # via `enableMcpIntegration` where supported — OpenCode on 25.11+,
+    # Claude Code, Codex and Zed on 26.05+ — or point clients at mcp.json)
+    # mcp = {
+    #   enable = true;
+    #   root = "/home/alice/artcraft";    # existing directory for read/write roots
+    # };
   };
 }
 ```
@@ -109,6 +122,28 @@ are installed, and links `~/.local/share/fonts/artcraft-nix` (plus flat
 `hardware.graphics.enable` aren't in the Home Manager module, and
 `fonts.folder` defaults to `"artcraft"` and takes `"artcraft"` or `"none"`
 (since Home Manager has no separate `fonts.packages`).
+
+Home Manager-only options:
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `nixGL.enable` | `false` | Wrap desktop apps and Studio with `config.lib.nixGL.wrap` for non-NixOS Linux (companions and `doctor` stay unwrapped; warns if `targets.genericLinux.nixGL.packages` isn't configured). |
+| `mcp.enable` | `false` | Register selected Craft Apps' unwrapped `<app>-cli mcp` servers in Home Manager's `programs.mcp.servers` (Home Manager 25.11+; skips Studio and `figcraft-server`, falls back to `pdfcraft-cli` when desktop `pdfcraft` isn't selected). |
+| `mcp.root` | `null` | Existing absolute directory passed to `--automation-read-root` and `--automation-write-root` for apps that support roots (required for `anicraft`, `craft-anything`, `designcraft`, `figcraft`, `photocraft`, `texturecraft` and `wordcraft`; `filmcraft`, `gridcraft`, `lightcraft` and `stencilcraft` ignore it). |
+
+- **`nixGL.enable`:** set `targets.genericLinux.nixGL.packages` (Home
+  Manager 25.11+; `nixGL.packages` on 25.05). If it is unset or `null`, the
+  module warns and installs the packages unwrapped.
+- **`mcp.enable` and `mcp.root`:** enables `programs.mcp.enable` by default
+  when at least one server is registered, runs servers headless where
+  supported, and passes `--restricted` to `craft-anything` by default.
+  `mcp.root` must be an existing absolute path (`~` is not expanded).
+  Per-server `command` and `args` use `lib.mkDefault`, so you can override
+  individual servers in `programs.mcp.servers.<app>` without list
+  concatenation. `programs.mcp` writes `~/.config/mcp/mcp.json` on Home
+  Manager 25.11+; client `enableMcpIntegration` options vary by release
+  (OpenCode supports it on 25.11+, while Claude Code, Codex and Zed require
+  26.05+ or manual client configuration on 25.11).
 
 Without the module, the packages also work directly in `home.packages`:
 
@@ -125,7 +160,8 @@ Without the module, the packages also work directly in `home.packages`:
 
 The apps need GL or Vulkan drivers: on NixOS set
 `hardware.graphics.enable = true;` in the system configuration (the NixOS
-module does it for you). On another distribution, see below.
+module does it for you). On another distribution, enable `nixGL.enable`
+with `targets.genericLinux.nixGL.packages` or see below.
 
 ## Overlay (without the module)
 
@@ -147,13 +183,17 @@ only ever done for the same program.
 ## Nix on another distribution
 
 The packages run on any x86_64 or aarch64 Linux with Nix, but Nix's apps
-can't load your distribution's GL and Vulkan drivers by themselves. Run them
-through [nixGL](https://github.com/nix-community/nixGL):
+can't load your distribution's GL and Vulkan drivers by themselves. With
+Home Manager, set `targets.genericLinux.nixGL.packages` and
+`programs.artcraft.nixGL.enable = true;` to wrap the desktop apps and
+Studio automatically. Without Home Manager, run them through
+[nixGL](https://github.com/nix-community/nixGL):
 
 ```sh
 nix profile install github:boltflake/artcraft-nix#photocraft
 nix run --impure github:nix-community/nixGL -- photocraft
 ```
 
-`artcraft-nix doctor` checks for nixGL and for copies of the apps installed
-by your package manager, which can shadow Nix's.
+`artcraft-nix doctor` checks for nixGL (both nixGL-wrapped apps on `PATH`
+and shell nixGL variables) and for copies of the apps installed by your
+package manager, which can shadow Nix's.

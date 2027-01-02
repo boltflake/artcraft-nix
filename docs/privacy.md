@@ -84,8 +84,11 @@ follow-up checks settled against the pinned releases and Studio binaries on
   Craft Anything's `setup` command, after asking, writes its CLI's
   `/nix/store/…` path into other tools' MCP configs (Claude Code, Codex,
   Cursor and others). That path stops working after an update and garbage
-  collection, so point them at a path that stays put instead:
-  `/run/current-system/sw/bin/craft-anything-cli` with the module, or
+  collection, so either use Home Manager's `programs.artcraft.mcp.enable`
+  ([docs/installation.md](installation.md#home-manager), which regenerates
+  `programs.mcp.servers` on each switch, with `--restricted` by default for
+  Craft Anything), or point clients at a path that stays put instead:
+  `/run/current-system/sw/bin/craft-anything-cli` with the NixOS module, or
   `~/.nix-profile/bin/craft-anything-cli` (or your profile's path).
   Graphical clients may not see your shell's `PATH`, so a bare name isn't
   enough.
