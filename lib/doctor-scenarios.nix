@@ -24,8 +24,82 @@ let
           chmod +x $out/bin/$b
         done
       '';
-  fakeOurs = fakePackage "photocraft" [ "photocraft" ];
+  fakeOurs = fakePackage "photocraft" [
+    "photocraft"
+    "photocraft-cli"
+  ];
+  fakeSecond = fakePackage "gridcraft" [ "gridcraft" ];
+  fakeOtherGrid = runCommand "fake-nixpkgs-gridcraft" { } ''
+    mkdir -p $out/bin
+    printf '#!${stdenv.shell}\necho gridcraft\n' > $out/bin/gridcraft
+    chmod +x $out/bin/gridcraft
+  '';
   fakeServer = fakePackage "figcraft-server" [ "figcraft-server" ];
+  fakeNixGLCombined = runCommand "nixGLCombinedWrapper-Intel" { } ''
+    mkdir -p $out/bin
+    printf '#!${stdenv.shell}\nexec "$@"\n' > $out/bin/nixGLCombinedWrapper-Intel
+    chmod +x $out/bin/nixGLCombinedWrapper-Intel
+  '';
+  # Home Manager's config.lib.nixGL.wrap produces a makeWrapper script in a
+  # new store path (same package name) invoking nixGLCombinedWrapper and the
+  # original bin/<prog> without repeating CRAFT_UPDATE_MANAGED_BY.
+  fakeNixGLWrap =
+    pkg: bins:
+    runCommand pkg.name { } ''
+      mkdir -p $out/bin
+      for b in ${toString bins}; do
+        printf '#!${stdenv.shell}\nexec -a "%s" "%s/bin/nixGLCombinedWrapper-Intel" "%s/bin/%s" "$@"\n' \
+          "$b" "${fakeNixGLCombined}" "${pkg}" "$b" > $out/bin/$b
+        chmod +x $out/bin/$b
+      done
+    '';
+  fakeOursNixGL = fakeNixGLWrap fakeOurs [
+    "photocraft"
+    "photocraft-cli"
+  ];
+  fakeOtherNixGL = fakeNixGLWrap fakeOther [ "photocraft" ];
+  # A wrapper invoking a nonexistent nixGL store executable must NOT match.
+  fakeMissingNixGL = runCommand "fake-missing-nixgl-photocraft" { } ''
+    mkdir -p $out/bin
+    printf '#!${stdenv.shell}\nexec -a "photocraft" "/nix/store/00000000000000000000000000000000-nixGLCombinedWrapper-Intel/bin/nixGLCombinedWrapper-Intel" "%s/bin/photocraft" "$@"\n' \
+      "${fakeOurs}" > $out/bin/photocraft
+    chmod +x $out/bin/photocraft
+  '';
+  # An unconditional foreign exec followed by an unreachable nixGL exec must NOT match,
+  # even when the foreign exec carries a leading redirection.
+  fakeUnreachableNixGL = runCommand "fake-unreachable-nixgl-photocraft" { } ''
+    mkdir -p $out/bin
+    printf '#!${stdenv.shell}\nexec "${fakeOther}/bin/photocraft" "$@"\nexec "%s/bin/nixGLCombinedWrapper-Intel" "%s/bin/photocraft" "$@"\n' \
+      "${fakeNixGLCombined}" "${fakeOurs}" > $out/bin/photocraft
+    chmod +x $out/bin/photocraft
+  '';
+  fakeRedirectedUnreachableNixGL = runCommand "fake-redirected-unreachable-nixgl-photocraft" { } ''
+    mkdir -p $out/bin
+    printf '#!${stdenv.shell}\nexec 2>/dev/null "${fakeOther}/bin/photocraft" "$@"\nexec "%s/bin/nixGLCombinedWrapper-Intel" "%s/bin/photocraft" "$@"\n' \
+      "${fakeNixGLCombined}" "${fakeOurs}" > $out/bin/photocraft
+    chmod +x $out/bin/photocraft
+  '';
+  # A pure fd-redirection `exec 2>/dev/null` followed by a real nixGL exec still matches.
+  fakeFdRedirectThenNixGL = runCommand "fake-fd-redirect-nixgl-photocraft" { } ''
+    mkdir -p $out/bin
+    printf '#!${stdenv.shell}\nexec 2>/dev/null\nexec -a "photocraft" "%s/bin/nixGLCombinedWrapper-Intel" "%s/bin/photocraft" "$@"\n' \
+      "${fakeNixGLCombined}" "${fakeOurs}" > $out/bin/photocraft
+    chmod +x $out/bin/photocraft
+  '';
+  # A foreign wrapper that mentions our path and nixGL only in comments:
+  # must NOT be treated as artcraft-nix's or as nixGL-wrapped.
+  fakeCommentSpoof = runCommand "fake-comment-spoof-photocraft" { } ''
+    mkdir -p $out/bin
+    printf '#!${stdenv.shell}\n# nixGL ${fakeOurs}/bin/photocraft\nexec "${fakeOther}/bin/photocraft" "$@"\n' > $out/bin/photocraft
+    chmod +x $out/bin/photocraft
+  '';
+  # A non-nixGL wrapper that mentions nixGL only in a comment and directly
+  # execs our binary: recognized as wrapped, NOT wrapped with nixGL.
+  fakeCommentNonNixGL = runCommand "fake-comment-non-nixgl-photocraft" { } ''
+    mkdir -p $out/bin
+    printf '#!${stdenv.shell}\n# not using nixGL\nexec "${fakeOurs}/bin/photocraft" "$@"\n' > $out/bin/photocraft
+    chmod +x $out/bin/photocraft
+  '';
   # Give the doctor both wrappers' store paths, as for a matching build.
   pdfPackages = {
     pdfcraft = fakePackage "pdfcraft" [
@@ -35,6 +109,10 @@ let
     pdfcraft-cli = fakePackage "pdfcraft-cli" [ "pdfcraft-cli" ];
   };
   pdfDoctor = doctor.override { packages = pdfPackages; };
+  wrappedPdfDesktop = fakeNixGLWrap pdfPackages.pdfcraft [
+    "pdfcraft"
+    "pdfcraft-cli"
+  ];
   # Another build of the desktop app, which only its store name identifies.
   oldPdf = runCommand "pdfcraft-0.9" { } ''
     mkdir -p $out
@@ -163,6 +241,98 @@ runCommand "doctor-scenarios" { } ''
   rm $w/root/etc/NIXOS
   run nixgl 0 NIXGL=1
   has "GL drivers from the Nix store set, as nixGL sets them"
+  # Home Manager's config.lib.nixGL.wrap outer wrapper (no CRAFT_UPDATE_MANAGED_BY
+  # in the outer script): recognized as artcraft-nix's and satisfies the non-NixOS
+  # graphics check without shell-wide NIXGL env vars.
+  reset
+  rm $w/root/etc/NIXOS
+  path="$w/stubs:${fakeOursNixGL}/bin"
+  run nixgl-wrapped-app 0
+  has "ok: photocraft: artcraft-nix's ("
+  has "wrapped with nixGL"
+  has "ok: desktop apps on PATH are wrapped with nixGL"
+  hasnt "is another Nix package's"
+  # Mixed wrapped and unwrapped desktop apps on non-NixOS: remind about unwrapped ones.
+  reset
+  rm $w/root/etc/NIXOS
+  path="$w/stubs:${fakeOursNixGL}/bin:${fakeSecond}/bin"
+  run nixgl-mixed-apps 0
+  has "wrapped with nixGL"
+  has "note: not NixOS: some desktop apps on PATH are wrapped with nixGL and others aren't"
+  hasnt "ok: desktop apps on PATH are wrapped with nixGL"
+  # Wrapped artcraft-nix GUI alongside a foreign unwrapped GUI: must not claim all are wrapped.
+  reset
+  rm $w/root/etc/NIXOS
+  path="$w/stubs:${fakeOursNixGL}/bin:${fakeOtherGrid}/bin"
+  run nixgl-wrapped-with-foreign-gui 0
+  has "note: not NixOS: some desktop apps on PATH are wrapped with nixGL and others aren't"
+  hasnt "ok: desktop apps on PATH are wrapped with nixGL"
+  # A foreign GUI shadowing our wrapped GUI while wrapped CLI stays unshadowed:
+  # wrapped CLI alone must not satisfy the GUI nixGL check.
+  reset
+  rm $w/root/etc/NIXOS
+  path="$w/stubs:${fakeOther}/bin:${fakeOursNixGL}/bin"
+  run nixgl-shadowed-gui-wrapped-cli 1
+  has "it hides artcraft-nix's"
+  has "note: not NixOS: start the apps through nixGL"
+  hasnt "ok: desktop apps on PATH are wrapped with nixGL"
+  # A foreign package shadowing a nixGL-wrapped artcraft-nix app is still a problem.
+  reset
+  path="$w/stubs:${fakeOther}/bin:${fakeOursNixGL}/bin"
+  run nixgl-wrapped-shadowed 1
+  has "is another Nix package's"
+  has "it hides artcraft-nix's"
+  # A nixGL wrapper around a foreign Nix package is NOT misclassified as ours.
+  reset
+  path="$w/stubs:${fakeOtherNixGL}/bin"
+  run nixgl-wrapped-foreign 0
+  has "note: photocraft at ${fakeOtherNixGL}/bin/photocraft is another Nix package's"
+  hasnt "ok: photocraft: artcraft-nix's"
+  # Comments mentioning our store path or nixGL must not fool ownership or nixGL detection.
+  reset
+  rm $w/root/etc/NIXOS
+  path="$w/stubs:${fakeCommentSpoof}/bin"
+  run nixgl-comment-spoof 0
+  has "note: photocraft at ${fakeCommentSpoof}/bin/photocraft is another Nix package's"
+  hasnt "ok: photocraft: artcraft-nix's"
+  hasnt "ok: desktop apps on PATH are wrapped with nixGL"
+  reset
+  rm $w/root/etc/NIXOS
+  path="$w/stubs:${fakeCommentNonNixGL}/bin"
+  run nixgl-comment-non-nixgl 0
+  has "ok: photocraft: artcraft-nix's (fake-artcraft-photocraft, wrapped;"
+  hasnt "wrapped with nixGL"
+  has "note: not NixOS: start the apps through nixGL"
+  hasnt "ok: desktop apps on PATH are wrapped with nixGL"
+  # A wrapper invoking a nonexistent nixGL executable or an unreachable nixGL
+  # line after a foreign exec must NOT be classified as artcraft-nix's.
+  reset
+  rm $w/root/etc/NIXOS
+  path="$w/stubs:${fakeMissingNixGL}/bin"
+  run nixgl-missing-wrapper-exe 0
+  has "note: photocraft at ${fakeMissingNixGL}/bin/photocraft is another Nix package's"
+  hasnt "ok: photocraft: artcraft-nix's"
+  hasnt "ok: desktop apps on PATH are wrapped with nixGL"
+  reset
+  rm $w/root/etc/NIXOS
+  path="$w/stubs:${fakeUnreachableNixGL}/bin"
+  run nixgl-unreachable-after-exec 0
+  has "note: photocraft at ${fakeUnreachableNixGL}/bin/photocraft is another Nix package's"
+  hasnt "ok: photocraft: artcraft-nix's"
+  hasnt "ok: desktop apps on PATH are wrapped with nixGL"
+  reset
+  rm $w/root/etc/NIXOS
+  path="$w/stubs:${fakeRedirectedUnreachableNixGL}/bin"
+  run nixgl-redirected-unreachable-after-exec 0
+  has "note: photocraft at ${fakeRedirectedUnreachableNixGL}/bin/photocraft is another Nix package's"
+  hasnt "ok: photocraft: artcraft-nix's"
+  hasnt "ok: desktop apps on PATH are wrapped with nixGL"
+  reset
+  rm $w/root/etc/NIXOS
+  path="$w/stubs:${fakeFdRedirectThenNixGL}/bin"
+  run nixgl-fd-redirect-then-nixgl 0
+  has "ok: photocraft: artcraft-nix's (fake-artcraft-photocraft, wrapped with nixGL;"
+  has "ok: desktop apps on PATH are wrapped with nixGL"
   reset
   rm $w/root/etc/NIXOS
   mkdir -p $w/root/usr/bin && touch $w/root/usr/bin/photocraft
@@ -399,6 +569,16 @@ runCommand "doctor-scenarios" { } ''
     path="$w/stubs:${oldPdf}/bin"
     run pdf-other-build 1
     has "ok: pdfcraft-cli: artcraft-nix's (pdfcraft-0.9; this doctor knows pdfcraft 1.0)"
+    # nixGL-wrapped desktop PdfCraft matches exact provider and version for both binaries.
+    bare
+    rm -f $w/root/etc/NIXOS
+    path="$w/stubs:${wrappedPdfDesktop}/bin"
+    run pdf-desktop-nixgl 1
+    once "ok: pdfcraft:"
+    has "ok: pdfcraft: artcraft-nix's (pdfcraft 1.0, wrapped with nixGL)"
+    once "ok: pdfcraft-cli:"
+    has "ok: pdfcraft-cli: artcraft-nix's (pdfcraft 1.0, wrapped with nixGL)"
+    has "ok: desktop apps on PATH are wrapped with nixGL"
 
     # An unknown pdfcraft-cli alone counts as the headless companion.
     bare
