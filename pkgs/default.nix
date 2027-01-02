@@ -1,25 +1,20 @@
 # Every package this flake ships, built on the given pkgs. Used for the
-# flake's own outputs (pinned nixpkgs), by the overlay (the user's), and for
-# the NixOS-stable sets (the nixpkgs-stable pin, with the snapshot's pins).
-# pinsDir: where the pins are read from; a package whose repository has no
-# pin there isn't in the set.
-# nixpkgs: which nixpkgs this set is, for the doctor to name.
+# flake's own outputs (pinned nixpkgs), by the modules (the user's nixpkgs by
+# default), and by the overlay (the user's).
 {
   pkgs,
-  pinsDir ? ../versions,
-  nixpkgs ? "unstable",
   # Merged into the pins, by repository (lib/versions.nix): for checks only.
   pinsOverlay ? { },
 }:
 let
   inherit (pkgs) lib;
-  versions = import ../lib/versions.nix { inherit lib pinsDir pinsOverlay; };
+  versions = import ../lib/versions.nix { inherit lib pinsOverlay; };
   callPackage = lib.callPackageWith (pkgs // { inherit versions; });
   names = import ../lib/packages.nix;
   inherit (names) entries repoOf companions;
 
-  # builtins: the set's names must not need `pkgs` (listing the NixOS-stable
-  # set's names would otherwise fetch its nixpkgs).
+  # builtins: the set's names must not need `pkgs` (through the overlay,
+  # `pkgs` is the final package set, whose names depend on these).
   apps = builtins.mapAttrs (
     name: entry:
     callPackage ./craft-app.nix {
@@ -33,11 +28,9 @@ let
     pdfcraft-cli = callPackage ./pdfcraft-cli/package.nix { };
     figcraft-server = callPackage ./figcraft-server/package.nix { };
   };
-  # Builtins only: the set's names never need this pkgs to evaluate a
-  # package (so listing the NixOS-stable set never fetches its nixpkgs).
-  # (Through the overlay, `pkgs` is the final package set, whose names
-  # depend on these: nothing here may touch `pkgs` or its lib.)
-  pinned = builtins.filter (n: builtins.pathExists (pinsDir + "/${repoOf.${n}}.json")) (
+  # Builtins only: through the overlay, `pkgs` is the final package set,
+  # whose names depend on these: nothing here may touch `pkgs` or its lib.
+  pinned = builtins.filter (n: builtins.pathExists (../versions + "/${repoOf.${n}}.json")) (
     builtins.attrNames all
   );
   set = builtins.intersectAttrs (builtins.listToAttrs (
@@ -54,7 +47,6 @@ let
   tools = {
     # `artcraft-nix doctor`, `artcraft-nix-init`, and the font set.
     doctor = callPackage ./doctor/package.nix {
-      inherit nixpkgs;
       packages = set;
     };
     init = callPackage ./init/package.nix { };

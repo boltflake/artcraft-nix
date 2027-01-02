@@ -5,13 +5,6 @@
 // in a part of its own, `default-build` in one of its own (it fetches every
 // tarball in `default`), and the flake-wide checks and the companions in
 // `flake`. The exact layout is to be set from the first runs' timings.
-//
-// Both branch CI and the update runs' test and final jobs run NixOS stable
-// (stable.ts) in two halves, split by repository, each running both groups
-// (stable, stable-next): while the snapshot equals the pins (or only some
-// apps move), the two groups' checks share derivations, which one runner
-// builds once; merge-parts.ts combines the halves into whole-group results.
-// Narrowing keeps a single `--group=stable` leg for main and nixpkgs-stable.
 import { SOURCES } from "../../shared/sources.ts";
 import { currentPin, VERSIONS, type Pin } from "./util.ts";
 
@@ -30,26 +23,16 @@ export const SIZE_MB: Record<string, number> = {
 
 const MIB = 1048576;
 
-function pinSizeMb(repo: string, pinsDir: string, allPackages: boolean): number | undefined {
+function pinSizeMb(repo: string, pinsDir: string): number | undefined {
   let pin: Pin | null;
   try {
     pin = currentPin(repo, pinsDir);
   } catch {
     return undefined;
   }
-  const pkgs = pin?.packages;
-  if (!pkgs || typeof pkgs !== "object") return undefined;
-  const assets = allPackages
-    ? Object.values(pkgs).map((bySystem) => bySystem?.["x86_64-linux"])
-    : [pkgs[repo]?.["x86_64-linux"]];
-  if (assets.length === 0) return undefined;
-  let total = 0;
-  for (const a of assets) {
-    const size = a?.size;
-    if (typeof size !== "number" || !Number.isInteger(size) || size <= 0) return undefined;
-    total += size;
-  }
-  return Math.max(1, Math.round(total / MIB));
+  const size = pin?.packages?.[repo]?.["x86_64-linux"]?.size;
+  if (typeof size !== "number" || !Number.isInteger(size) || size <= 0) return undefined;
+  return Math.max(1, Math.round(size / MIB));
 }
 
 /** The app parts, filled greedily by size (largest first, into the lightest
@@ -58,18 +41,17 @@ export function appParts(
   apps = SOURCES.filter((s) => s.repo !== "artcraft").map((s) => s.repo),
   pinsDir = VERSIONS,
 ): Map<string, TestPart> {
-  return spread(apps, APP_PARTS, {}, (r) => pinSizeMb(r, pinsDir, false));
+  return spread(apps, APP_PARTS, (r) => pinSizeMb(r, pinsDir));
 }
 
 function spread<P extends string>(
   items: string[],
   parts: readonly P[],
-  extra: Record<string, number> = {},
   override: (item: string) => number | undefined = () => undefined,
 ): Map<string, P> {
   const known = Object.values(SIZE_MB).sort((a, b) => a - b);
   const median = known[Math.floor(known.length / 2)];
-  const weights = new Map(items.map((a) => [a, override(a) ?? SIZE_MB[a] ?? extra[a] ?? median]));
+  const weights = new Map(items.map((a) => [a, override(a) ?? SIZE_MB[a] ?? median]));
   const weight = (a: string) => weights.get(a)!;
   const load = new Map(parts.map((p) => [p, 0]));
   const out = new Map<string, P>();
@@ -79,29 +61,6 @@ function spread<P extends string>(
     load.set(part, load.get(part)! + weight(a));
   }
   return out;
-}
-
-export const STABLE_HALVES = ["half1", "half2"] as const;
-export type StableHalf = (typeof STABLE_HALVES)[number];
-/** What else a NixOS-stable half holds, weighed like an app by its time
- * beside theirs: Studio, and the suite-wide checks (the module's, evaluated
- * for each group, takes far longer to evaluate than all the apps'). */
-const SUITE_WIDE = "suite-wide";
-const STABLE_EXTRA = { artcraft: 47, [SUITE_WIDE]: 400 };
-
-/** The half of NixOS-stable suites (branch CI and update runs' test/final)
- * that runs a check (named without its group's prefix): a repository's
- * checks together, the suite-wide ones together. Every check has one. */
-export function stableHalf(check: string, sources = SOURCES, pinsDir = VERSIONS): StableHalf {
-  const halves = spread(
-    [...sources.map((s) => s.repo), SUITE_WIDE],
-    STABLE_HALVES,
-    STABLE_EXTRA,
-    (r) => (r === SUITE_WIDE ? undefined : pinSizeMb(r, pinsDir, true)),
-  );
-  const p = packageOf(check, sources.flatMap((s) => Object.keys(s.packages)));
-  const repo = p && sources.find((s) => Object.hasOwn(s.packages, p))!.repo;
-  return halves.get(repo ?? SUITE_WIDE)!;
 }
 
 /** The app a check belongs to ("<app>-<check>"), or null for a flake-wide

@@ -2,8 +2,6 @@
 {
   lib,
   pkgs,
-  packages,
-  stable ? { },
   cfg,
 }:
 let
@@ -11,14 +9,21 @@ let
   names = import ./packages.nix;
   catalogue = import ./fonts.nix;
 
+  supportedPlatform = builtins.elem system [
+    "x86_64-linux"
+    "aarch64-linux"
+  ];
+
   ours =
-    let
-      set = (if cfg.nixpkgs == "stable" then stable else packages).${system} or { };
-    in
-    if set ? doctor then
-      set
+    if !supportedPlatform then
+      throw "programs.artcraft: artcraft-nix supports Linux only (x86_64 and aarch64), not ${system}"
+    else if cfg.packages ? doctor then
+      cfg.packages
     else
-      throw "programs.artcraft: artcraft-nix supports Linux only (x86_64 and aarch64), not ${system}";
+      throw ''
+        programs.artcraft.packages replaces the entire package set and must include `doctor`.
+        Pass `artcraft-nix.packages.''${pkgs.stdenv.hostPlatform.system}` for pinned builds, or `pkgs.artcraft-nix` for the overlay set built against your `pkgs`.
+      '';
 
   # What enable installs: every desktop app and Studio, or `apps`, less
   # `excludeApps`.
@@ -37,12 +42,12 @@ let
           ours.${n}.passthru.unavailable.since or "recently"
         }); see the artcraft-nix status page"
       else
-        "it isn't in the ${cfg.nixpkgs} set yet"
+        "the configured programs.artcraft.packages set doesn't include it"
     }."
   ) unavailable;
 
-  # programs.artcraft.fonts: the selection (pkgs/fonts, from the user's own
-  # nixpkgs whatever `nixpkgs` says: fonts load no libraries).
+  # programs.artcraft.fonts: the selection (pkgs/fonts, always from the user's
+  # own nixpkgs: fonts load no libraries).
   fontSet = pkgs.callPackage ../pkgs/fonts { inherit (cfg.fonts) include exclude unfree; };
 
   droppedUnfreeWarnings = lib.optional (fontSet.passthru.droppedUnfree != [ ]) (
@@ -112,18 +117,14 @@ let
         description = "Packages to leave out of what `apps` (or its default) installs.";
       };
 
-      nixpkgs = lib.mkOption {
-        type = lib.types.enum [
-          "unstable"
-          "stable"
-        ];
-        default = "unstable";
+      packages = lib.mkOption {
+        type = lib.types.lazyAttrsOf lib.types.package;
+        default = import ../pkgs { inherit pkgs; };
+        defaultText = lib.literalExpression "import ../pkgs { inherit pkgs; }";
         description = ''
-          Whose libraries the apps load: `"unstable"` (this flake's
-          nixos-unstable, the default) or `"stable"` (the NixOS release this
-          flake tests). The same apps either way, normally at the same
-          versions; NixOS stable can be a release behind when one fails only
-          there. See the README, "NixOS stable".
+          ArtCraft packages built with your nixpkgs by default.
+          Supply a complete alternative set, including doctor, to
+          use a different build of the apps and their dependencies.
         '';
       };
 

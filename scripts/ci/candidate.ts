@@ -2,9 +2,6 @@
 // artifact so every architecture tests exactly the same thing. An input is
 // one repository release (versions/<repo>.json, every package from it) or
 // the nixpkgs bump (flake.lock, input name "nixpkgs"). As in t3code-nix.
-// With nothing else new, a NixOS-stable snapshot that lags main's releases
-// is an input of its own, `stable-snapshot`, with no files: the run tests
-// main's tree, and publish moves the snapshot only if stable-next passes.
 //
 //   node candidate.ts make DIR [OBS]   save the working tree's changed pins
 //                                      and nixpkgs bump (after `update.ts
@@ -24,7 +21,6 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { sourceOf } from "../../shared/sources.ts";
 import { Failed, git, nixpkgsRev, readJson, run, tryRun, writeJson, type Pin } from "../lib/util.ts";
-import { behind, hasSnapshot, SNAPSHOT_INPUT } from "../lib/snapshot.ts";
 import { pinFingerprint, type Observation } from "../update.ts";
 import { readHeld } from "./held.ts";
 
@@ -41,44 +37,28 @@ export interface Input {
   /** Only main's own release's `unavailable` marker moves (kind "marker"). */
   markerOnly?: boolean;
 }
-export { SNAPSHOT_INPUT };
 
 /** The sorts of input, and what each may do. Every consumer (narrow.ts's
  * plan, decide and verdict; publish.ts) asks this table, never the name.
  * - release: a repository release; marker: main's own release with only its
- *   `unavailable` marker moved; nixpkgs: the flake.lock bump;
- *   stable-pin: versions/nixpkgs-stable.json; stable-marker: a snapshot
- *   pin's marker; catch-up: the file-less snapshot catch-up. */
-export type InputKind = "release" | "marker" | "nixpkgs" | "stable-pin" | "stable-marker" | "catch-up";
+ *   `unavailable` marker moved; nixpkgs: the flake.lock bump. */
+export type InputKind = "release" | "marker" | "nixpkgs";
 export interface KindRules {
   /** A failure of its own can hold it (test-failed, combination-failed). */
   holdable: boolean;
   /** Its landing is test-passed for it (closing its holds). */
   passes: boolean;
-  /** Narrowing tests it alone; otherwise it takes main's result. */
-  ownJob: boolean;
-  /** It changes what NixOS stable builds (published.stableChanged). */
-  changesStable: boolean;
-  /** Gated on NixOS stable too: it passes only with no new stable failure,
-   * and its narrowing job runs the stable group. */
-  stableGated: boolean;
   /** Its version moving needs a release name (lib/releases.ts). */
   releases: boolean;
 }
 export const KINDS: Record<InputKind, KindRules> = {
-  release: { holdable: true, passes: true, ownJob: true, changesStable: false, stableGated: false, releases: true },
-  marker: { holdable: false, passes: false, ownJob: true, changesStable: false, stableGated: false, releases: true },
-  nixpkgs: { holdable: true, passes: true, ownJob: true, changesStable: false, stableGated: false, releases: false },
-  "stable-pin": { holdable: true, passes: true, ownJob: true, changesStable: true, stableGated: true, releases: false },
-  "stable-marker": { holdable: false, passes: false, ownJob: false, changesStable: true, stableGated: false, releases: false },
-  "catch-up": { holdable: false, passes: false, ownJob: false, changesStable: false, stableGated: false, releases: false },
+  release: { holdable: true, passes: true, releases: true },
+  marker: { holdable: false, passes: false, releases: true },
+  nixpkgs: { holdable: true, passes: true, releases: false },
 };
 export function kindOf(i: Pick<Input, "name" | "kind" | "markerOnly">): InputKind {
   if (i.kind) return i.kind;
-  if (i.name === SNAPSHOT_INPUT) return "catch-up";
-  if (i.name === "nixpkgs-stable") return "stable-pin";
   if (i.name === "nixpkgs") return "nixpkgs";
-  if (i.name.startsWith("stable-")) return "stable-marker";
   return i.markerOnly ? "marker" : "release";
 }
 export const rules = (i: Pick<Input, "name" | "kind" | "markerOnly">): KindRules => KINDS[kindOf(i)];
@@ -113,29 +93,6 @@ export function make(out: string, obsFile?: string): string[] {
   const found: { input: Input; held: boolean }[] = [];
   for (const path of [...changed].sort()) {
     let input: Input, isHeld: boolean;
-    if (/^versions\/stable\/[a-z0-9-]+\.json$/.test(path)) {
-      // The NixOS-stable snapshot moves only in publish, after stable-next
-      // passes. The one change resolve makes there is a pin's
-      // `unavailable` marker (update.ts stableChecks): allowed alone.
-      const old = showJson("HEAD", path), next = readJson(path);
-      const { unavailable: a, ...restOld } = old ?? {};
-      const { unavailable: b, ...restNext } = next ?? {};
-      if (!old || JSON.stringify(restOld) !== JSON.stringify(restNext)) {
-        throw new Failed(`${path} changed beyond its unavailable marker: only the publish job moves the NixOS-stable snapshot`);
-      }
-      input = { name: `stable-${basename(path, ".json")}`, kind: "stable-marker", files: [path], from: old.version, to: next.version };
-      isHeld = false;
-      found.push({ input, held: isHeld });
-      void a; void b;
-      continue;
-    }
-    if (path === "versions/nixpkgs-stable.json") {
-      const old = showJson("HEAD", path), next = readJson(path);
-      input = { name: "nixpkgs-stable", kind: "stable-pin", files: [path], from: old?.rev ?? null, to: next.rev ?? null, fingerprint: next.rev ?? undefined };
-      isHeld = held.has(`nixpkgs-stable\0${input.to}`);
-      found.push({ input, held: isHeld });
-      continue;
-    }
     if (path === "flake.lock") {
       // The revision is the bump's identity, for holds too.
       const to = nixpkgsRev(readJson(path));
@@ -155,27 +112,8 @@ export function make(out: string, obsFile?: string): string[] {
     found.push({ input, held: isHeld });
   }
   const retry = found.length > 0 && found.every((f) => f.held);
-  // A run with nothing new (idle, or retrying held releases) catches a
-  // lagging snapshot up, unless stable-next already turned this very tree
-  // down with complete results (held.ts's snapshotStuck): then it waits for
-  // main to move.
-  if (!found.length || retry) {
-    const head = git("rev-parse", "HEAD^{tree}");
-    // The same judgement as publish's stable-behind (behind()): a marker
-    // that differs is lag too, and the catch-up copies main's.
-    const lagging = readHeld(process.env.HELD_JSON).snapshotStuck.includes(head) ? [] : behind(head);
-    if (lagging.length) {
-      console.error(`candidate: the NixOS-stable snapshot lags for ${lagging.join(", ")}; catching it up`);
-      found.push({ input: { name: SNAPSHOT_INPUT, kind: "catch-up", files: [], from: null, to: null }, held: false });
-    }
-  }
   const inputs: Input[] = [];
   const left: Observation[] = [];
-  // The snapshot already main's pins (a hand repair, say): say so, so a
-  // stable-behind closes without a publish (a publish's stable-behind in the
-  // same run wins).
-  const headTree = git("rev-parse", "HEAD^{tree}");
-  if (hasSnapshot(headTree) && !behind(headTree).length) left.push({ kind: "stable-current", repo: null, version: null, detail: "" });
   for (const { input, held: isHeld } of found) {
     if (isHeld && !retry) {
       console.error(`candidate: ${input.name} ${input.to} is held by an open issue; left out`);
@@ -206,6 +144,27 @@ export function chosen(c: Candidate, names?: string | null): Input[] {
   return c.inputs.filter((i) => wanted.has(i.name));
 }
 
+/** Strict selection of candidate inputs for verdict/publication: rejects an
+ * empty list, empty or duplicate selected names, unknown names, or duplicate
+ * candidate input names. Returns the selected inputs in candidate order. */
+export function publicationInputs(inputs: Input[], names: string[]): Input[] {
+  if (!names.length) throw new Failed("no inputs selected to publish");
+  const byName = new Map<string, Input>();
+  for (const input of inputs) {
+    if (!input.name) throw new Failed("candidate contains an input with an empty name");
+    if (byName.has(input.name)) throw new Failed(`candidate contains duplicate input name ${JSON.stringify(input.name)}`);
+    byName.set(input.name, input);
+  }
+  const selected = new Set<string>();
+  for (const name of names) {
+    if (!name) throw new Failed("empty input name in selection");
+    if (selected.has(name)) throw new Failed(`duplicate input ${JSON.stringify(name)} in selection`);
+    if (!byName.has(name)) throw new Failed(`unknown input ${JSON.stringify(name)} in selection`);
+    selected.add(name);
+  }
+  return inputs.filter((i) => selected.has(i.name));
+}
+
 /** Copy the chosen inputs' files into the working tree. */
 export function apply(dir: string, names?: string | null): void {
   for (const input of chosen(load(dir), names)) {
@@ -217,7 +176,7 @@ export function apply(dir: string, names?: string | null): void {
 }
 
 /** The tree of the base commit plus exactly the chosen inputs' files,
- * written into the repository's objects (so stable.ts can unpack it). */
+ * written into the repository's objects. */
 export function tree(dir: string, names?: string | null): string {
   const c = load(dir);
   const index = join(mkdtempSync(join(tmpdir(), "candidate-")), "index");

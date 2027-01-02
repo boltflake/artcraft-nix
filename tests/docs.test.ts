@@ -173,7 +173,7 @@ test("docs: README keeps externally and code-referenced anchors", () => {
     "figcraft-server-servicesfigcraft-server",
     "studios-analytics-hostfileblockanalytics",
     "updating",
-    "nixos-stable",
+    "package-provenance-and-graphics",
     "when-something-isnt-working-artcraft-nix-doctor",
   ]) {
     assert.ok(anchors.has(required), `README.md missing required anchor #${required}`);

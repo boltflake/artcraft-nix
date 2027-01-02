@@ -1,6 +1,6 @@
 // New-tracker detection (scripts/studio-hosts.ts): the comparison with the
 // committed list. (The extraction itself was settled against Studio 0.41.1
-// on both systems; it needs the binary, so it runs in the resolve job.)
+// on both systems; it needs the binary, so it runs in the studio-hosts job.)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brotliCompressSync } from "node:zlib";
-import { compare, embeddedAssets, hostsIn, listed, parseScopes } from "../scripts/studio-hosts.ts";
+import { compare, embeddedAssets, hostsIn, listed } from "../scripts/studio-hosts.ts";
 
 const list = JSON.parse(readFileSync(join(import.meta.dirname, "..", "shared", "studio-hosts.json"), "utf8")).hosts;
 
@@ -74,35 +74,36 @@ test("hosts in a page; a wildcard entry covers subdomains", () => {
   assert.ok(!listed("notclarity.ms", list));
 });
 
-test("a new host opens a finding per host and scope, with the pin's version; every listed host closes on the list alone", () => {
-  const obs = compare(["www.clarity.ms", "tracker.example"], "stable", list, "", "0.41.1");
-  const found = obs.filter((o: any) => o.kind === "studio-hosts");
-  assert.deepEqual(found.map((o: any) => [o.repo, o.channel, o.version]), [["tracker.example", "stable", "0.41.1"]]);
+test("a new host opens an unscoped finding with the pin's version; every listed host closes on the list alone", () => {
+  const obs = compare(["www.clarity.ms", "tracker.example"], list, "", "0.41.1");
+  const found = obs.filter((o) => o.kind === "studio-hosts");
+  assert.deepEqual(found.map((o) => [o.repo, o.channel, o.version]), [["tracker.example", null, "0.41.1"]]);
   assert.match(found[0].detail, /not proof of use/);
-  const closed = obs.filter((o: any) => o.kind === "studio-hosts-ok").map((o: any) => o.repo);
-  assert.ok(closed.includes("(extraction)"));
+  assert.doesNotMatch(found[0].detail, /pin\b/);
+  const closed = obs.filter((o) => o.kind === "studio-hosts-ok");
+  assert.ok(closed.every((o) => o.channel === null));
+  const closedHosts = closed.map((o) => o.repo);
+  assert.ok(closedHosts.includes("(extraction)"));
   // Recorded, even if this binary no longer names it.
-  for (const h of list) assert.ok(closed.includes(h.host));
+  for (const h of list) assert.ok(closedHosts.includes(h.host));
 });
 
-test("a failed extraction is its own finding, and recorded hosts still close", () => {
-  const obs = compare(null, "default", list, "no index.html");
-  assert.deepEqual(obs.filter((o: any) => o.kind === "studio-hosts").map((o: any) => o.repo), ["(extraction)"]);
-  assert.equal(obs.filter((o: any) => o.kind === "studio-hosts-ok").length, list.length);
+test("a failed extraction is its own unscoped finding, and recorded hosts still close", () => {
+  const obs = compare(null, list, "no index.html");
+  const found = obs.filter((o) => o.kind === "studio-hosts");
+  assert.deepEqual(found.map((o) => [o.repo, o.channel, o.version]), [["(extraction)", null, null]]);
+  assert.doesNotMatch(found[0].detail, /pin\b/);
+  const ok = obs.filter((o) => o.kind === "studio-hosts-ok");
+  assert.equal(ok.length, list.length);
+  assert.ok(ok.every((o) => o.channel === null));
   assert.throws(() => embeddedAssets(Buffer.from("not an elf file at all"), () => true), /not a 64-bit/);
 });
 
-test("CLI supports comma-separated scopes on extraction success and failure, and rejects empty scopes", (t) => {
-  assert.deepEqual(parseScopes("default,stable"), ["default", "stable"]);
-  assert.deepEqual(parseScopes("default"), ["default"]);
-  for (const bad of ["", ",", "default,", ",stable", "default,,stable", "default, ,stable"]) {
-    assert.throws(() => parseScopes(bad), /invalid scope list/);
-  }
+test("CLI extracts unscoped observations (with and without version), handles failure, and rejects missing or excess args", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "studio-hosts-cli-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const script = join(import.meta.dirname, "..", "scripts", "studio-hosts.ts");
 
-  // Extraction success with comma-separated scopes.
   const binDir = join(dir, "pkg", "bin");
   mkdirSync(binDir, { recursive: true });
   writeFileSync(
@@ -111,34 +112,37 @@ test("CLI supports comma-separated scopes on extraction success and failure, and
   );
   const goodTar = join(dir, "good.tar.gz");
   execFileSync("tar", ["-czf", goodTar, "-C", dir, "pkg/bin/artcraft"]);
-  const okOut = JSON.parse(execFileSync(process.execPath, [script, goodTar, "default,stable", "0.41.1"], { encoding: "utf8" }));
-  for (const scope of ["default", "stable"]) {
-    const mine = okOut.observations.filter((o: any) => o.channel === scope);
-    assert.deepEqual(
-      mine.filter((o: any) => o.kind === "studio-hosts").map((o: any) => [o.repo, o.version]),
-      [["new.tracker.example", "0.41.1"]],
-      scope,
-    );
-    const closed = mine.filter((o: any) => o.kind === "studio-hosts-ok").map((o: any) => o.repo);
-    assert.ok(closed.includes("(extraction)"), scope);
-    for (const h of list) assert.ok(closed.includes(h.host), `${scope} ${h.host}`);
-  }
 
-  // Extraction failure with comma-separated scopes.
+  // Extraction success with version.
+  const okOut = JSON.parse(execFileSync(process.execPath, [script, goodTar, "0.41.1"], { encoding: "utf8" }));
+  assert.ok(okOut.observations.every((o: any) => o.channel === null));
+  assert.deepEqual(
+    okOut.observations.filter((o: any) => o.kind === "studio-hosts").map((o: any) => [o.repo, o.channel, o.version]),
+    [["new.tracker.example", null, "0.41.1"]],
+  );
+  const closed = okOut.observations.filter((o: any) => o.kind === "studio-hosts-ok").map((o: any) => o.repo);
+  assert.ok(closed.includes("(extraction)"));
+  for (const h of list) assert.ok(closed.includes(h.host), h.host);
+
+  // Extraction success without version.
+  const noVerOut = JSON.parse(execFileSync(process.execPath, [script, goodTar], { encoding: "utf8" }));
+  assert.deepEqual(
+    noVerOut.observations.filter((o: any) => o.kind === "studio-hosts").map((o: any) => [o.repo, o.channel, o.version]),
+    [["new.tracker.example", null, null]],
+  );
+
+  // Extraction failure.
   const badTar = join(dir, "bad.tar.gz");
   writeFileSync(badTar, "not a tarball");
-  const failOut = JSON.parse(execFileSync(process.execPath, [script, badTar, "default,stable", "0.41.1"], { encoding: "utf8" }));
-  for (const scope of ["default", "stable"]) {
-    const mine = failOut.observations.filter((o: any) => o.channel === scope);
-    assert.deepEqual(
-      mine.filter((o: any) => o.kind === "studio-hosts").map((o: any) => [o.repo, o.version]),
-      [["(extraction)", "0.41.1"]],
-      scope,
-    );
-    assert.equal(mine.filter((o: any) => o.kind === "studio-hosts-ok").length, list.length, scope);
-  }
+  const failOut = JSON.parse(execFileSync(process.execPath, [script, badTar, "0.41.1"], { encoding: "utf8" }));
+  assert.ok(failOut.observations.every((o: any) => o.channel === null));
+  assert.deepEqual(
+    failOut.observations.filter((o: any) => o.kind === "studio-hosts").map((o: any) => [o.repo, o.channel, o.version]),
+    [["(extraction)", null, "0.41.1"]],
+  );
+  assert.equal(failOut.observations.filter((o: any) => o.kind === "studio-hosts-ok").length, list.length);
 
-  // Invalid scope list exits non-zero.
-  const badScope = spawnSync(process.execPath, [script, goodTar, "default,", "0.41.1"], { encoding: "utf8" });
-  assert.equal(badScope.status, 2);
+  // Missing or excess positional args exit 2.
+  assert.equal(spawnSync(process.execPath, [script], { encoding: "utf8" }).status, 2);
+  assert.equal(spawnSync(process.execPath, [script, goodTar, "default", "0.41.1"], { encoding: "utf8" }).status, 2);
 });

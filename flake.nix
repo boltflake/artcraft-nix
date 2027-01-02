@@ -28,64 +28,10 @@
           config = { };
         };
 
-      # NixOS stable (programs.artcraft.nixpkgs = "stable"): the nixos-NN.MM
-      # revision versions/nixpkgs-stable.json pins, fetched only when used.
-      stablePin = lib.importJSON ./versions/nixpkgs-stable.json;
-      stableSrc = builtins.fetchTarball {
-        url = "https://github.com/NixOS/nixpkgs/archive/${stablePin.rev}.tar.gz";
-        sha256 = stablePin.narHash;
-      };
-      stablePkgsFor =
-        system:
-        import stableSrc {
-          inherit system;
-          overlays = [ ];
-          config = { };
-        };
-      # The stable set users get: the snapshot's pins (versions/stable/).
-      stableFor =
-        system:
-        import ./pkgs {
-          pkgs = stablePkgsFor system;
-          pinsDir = ./versions/stable;
-          nixpkgs = "stable";
-        };
-      # What a snapshot move would give (the stable-next checks): the
-      # current pins on NixOS stable.
-      stableNextFor =
-        system:
-        import ./pkgs {
-          pkgs = stablePkgsFor system;
-          nixpkgs = "stable";
-        };
-
       packageChecks =
         pkgs: packages:
         lib.filterAttrs (_: lib.isDerivation) (
           pkgs.callPackage ./lib/package-checks.nix { inherit packages; }
-        );
-      # A NixOS-stable suite: every package check of the set, plus the module
-      # and the font catalogue on it, each named <prefix><check>.
-      suiteFor =
-        system: prefix: set:
-        lib.mapAttrs' (n: v: lib.nameValuePair "${prefix}${n}" v) (
-          packageChecks (stablePkgsFor system) set
-          // {
-            # The module with nixpkgs = "stable", installing this suite's set
-            # (stable-next's module check tests the pins it would move to).
-            module-eval = (stablePkgsFor system).callPackage ./lib/module-eval.nix {
-              inherit self set;
-              nixosPath = stableSrc;
-              onStable = true;
-            };
-            hm-module-eval = (stablePkgsFor system).callPackage ./lib/hm-module-eval.nix {
-              inherit self set;
-              onStable = true;
-            };
-            # The fonts on NixOS stable's packages (the module installs the
-            # user's own nixpkgs' fonts).
-            font-catalogue = (stablePkgsFor system).callPackage ./lib/font-catalogue.nix { };
-          }
         );
     in
     {
@@ -129,22 +75,14 @@
       );
 
       nixosModules = rec {
-        figcraft-server = import ./nixos/figcraft-server.nix {
-          inherit (self) packages;
-          # services.figcraft-server.nixpkgs = "stable": only evaluated when chosen.
-          stable = lib.mapAttrs (_: l: l.stable) self.legacyPackages;
-        };
+        figcraft-server = import ./nixos/figcraft-server.nix;
         artcraft = {
           key = "artcraft-nix.nixosModules.artcraft";
           imports = [
             {
               key = "artcraft-nix.nixosModules.programs-artcraft";
               imports = [
-                (import ./nixos/module.nix {
-                  inherit (self) packages;
-                  # programs.artcraft.nixpkgs = "stable": only evaluated when chosen.
-                  stable = lib.mapAttrs (_: l: l.stable) self.legacyPackages;
-                })
+                (import ./nixos/module.nix)
               ];
             }
             figcraft-server
@@ -154,11 +92,7 @@
       };
 
       homeManagerModules = rec {
-        artcraft = import ./home-manager/module.nix {
-          inherit (self) packages;
-          # programs.artcraft.nixpkgs = "stable": only evaluated when chosen.
-          stable = lib.mapAttrs (_: l: l.stable) self.legacyPackages;
-        };
+        artcraft = import ./home-manager/module.nix;
         default = artcraft;
       };
 
@@ -193,21 +127,8 @@
       };
 
       legacyPackages = forAllSystems (system: {
-        # NixOS stable (programs.artcraft.nixpkgs = "stable"). Not evaluated
-        # by `nix flake show` or `nix flake check`, so nothing fetches the
-        # stable nixpkgs unless it's used.
-        stable = removeAttrs (stableFor system) [ "default" ];
-        # Internal, for CI only, one level down: `nix search` looks at each
-        # top-level attribute here, and these would make every search fetch
-        # and evaluate NixOS stable's nixpkgs.
+        # Internal, for CI only, one level down so `nix search` ignores them.
         ci = {
-          # The stable-next set, for the stable-next checks.
-          stableNext = removeAttrs (stableNextFor system) [ "default" ];
-          # The NixOS-stable suites, built apart from `checks` (by
-          # scripts/ci/stable.ts), so nothing about NixOS stable can fail or
-          # delay the default checks.
-          stableChecks = suiteFor system "stable-" (stableFor system);
-          stableNextChecks = suiteFor system "stable-next-" (stableNextFor system);
           # Too heavy for `checks` (it needs KVM): the hosts file through
           # glibc and systemd-resolved (lib/vm-test.nix).
           vmTests.resolver = import ./lib/vm-test.nix {

@@ -85,7 +85,7 @@ test("live: held, and which issue explains it", () => {
   assert.equal(explaining("figcraft", "0.18.2", [issue(3, "env-broken", null, null)])!.kind, "env-broken");
   // Another version, another repository, or a kind that holds nothing: found.
   for (const i of [issue(1, "test-failed", "figcraft", "0.18.3"), issue(2, "test-failed", "photocraft", "0.18.2"), issue(3, "downgrade", "figcraft", "0.18.2"),
-    issue(4, "update-lag", "figcraft", "0.18.2"), issue(5, "incomplete-release", "figcraft", "0.18.2"), issue(6, "stable-behind", "figcraft", "0.18.2")]) {
+    issue(4, "update-lag", "figcraft", "0.18.2"), issue(5, "incomplete-release", "figcraft", "0.18.2"), issue(6, "tooling-outdated", "figcraft", "0.18.2")]) {
     assert.equal(held([i]).state, "found", JSON.stringify(i));
   }
 });
@@ -137,14 +137,14 @@ test("live: a pulled pin with no eligible release left stays, and says so", () =
   assert.equal(states(pins, health({ artcraft: null }))!["artcraft-studio"].state, "not-checked");
 });
 
-test("live: the stable snapshot's issues explain nothing about main's pin", () => {
+test("live: unrelated scoped issues explain nothing about main's primary pins", () => {
   const pins = [pin("materialcraft", "0.4.1")];
   const h = health({ materialcraft: ["0.4.0", undefined, { pinned: { tag: "v0.4.1", fingerprint: "x", pulled: true } }] });
-  const stableIssue = { ...issue(60, "resolve-failed", "materialcraft", null), channel: "stable" };
-  assert.equal(states(pins, h, [], [stableIssue])!.materialcraft.state, "pulled");
+  const scopedIssue = { ...issue(60, "resolve-failed", "materialcraft", null), channel: "x86_64-linux" };
+  assert.equal(states(pins, h, [], [scopedIssue])!.materialcraft.state, "pulled");
   assert.equal(states(pins, h, [], [issue(61, "resolve-failed", "materialcraft", null)])!.materialcraft.state, "held");
-  const stableHold = { ...issue(62, "test-failed", "materialcraft", "0.4.1"), channel: "stable" };
-  assert.equal(states(pins, health({ materialcraft: "0.4.1" }), [], [stableHold])!.materialcraft.state, "current");
+  const scopedHold = { ...issue(62, "test-failed", "materialcraft", "0.4.1"), channel: "aarch64-linux" };
+  assert.equal(states(pins, health({ materialcraft: "0.4.1" }), [], [scopedHold])!.materialcraft.state, "current");
 });
 
 test("live: an integrity issue for the record (no fingerprint) holds nothing", () => {
@@ -203,14 +203,14 @@ test("reads: issue markers, validated", async () => {
   // As scripts/ci/issues.ts writes it: a key.
   assert.deepEqual(metaOf(body({ clean: 0, detail: "x", key: "test-failed/figcraft/-", version: "0.18.2" })), { kind: "test-failed", repo: "figcraft", version: "0.18.2", channel: null });
   assert.deepEqual(metaOf(body({ key: "env-broken/-/-", version: null })), { kind: "env-broken", repo: null, version: null, channel: null });
-  assert.deepEqual(metaOf(body({ key: "resolve-failed/pdfcraft/stable", version: "0.20.0" })), { kind: "resolve-failed", repo: "pdfcraft", version: "0.20.0", channel: "stable" });
+  assert.deepEqual(metaOf(body({ key: "resolve-failed/pdfcraft/x86_64-linux", version: "0.20.0" })), { kind: "resolve-failed", repo: "pdfcraft", version: "0.20.0", channel: "x86_64-linux" });
   assert.equal(metaOf(body({ key: "test-failed/evil/-", version: "1.0.0" })), null);
   assert.deepEqual(metaOf(body({ kind: "no-match", repo: "pdfcraft", version: "v1", channel: null })), { kind: "no-match", repo: "pdfcraft", version: null, channel: null }, "a version that doesn't read is null");
   for (const bad of [body({ kind: "test-failed", repo: "evil" }), body({ kind: "<b>" }), body("{not json}"), "no marker", null]) assert.equal(metaOf(bad), null, String(bad));
   const pages: any[][] = [
     [...Array.from({ length: 99 }, (_, i) => ({ number: 100 + i, state: "open", body: "x" })), { number: 1, state: "open", body: body({ kind: "test-failed", repo: "figcraft", version: "0.18.2" }) }],
     [{ number: 2, state: "open", body: body({ kind: "unavailable", repo: "figcraft", version: "0.18.1" }), pull_request: {} }, { number: 3, state: "closed", body: body({ kind: "integrity" }) },
-      { number: 4, state: "open", body: body({ kind: "stable-behind", repo: "lightcraft", version: "0.21.1" }) }],
+      { number: 4, state: "open", body: body({ kind: "update-lag", repo: "lightcraft", version: "0.21.1" }) }],
   ];
   const urls: string[] = [];
   const f = async (url: string) => {
@@ -218,7 +218,7 @@ test("reads: issue markers, validated", async () => {
     const page = Number(new URL(url).searchParams.get("page"));
     return new Response(JSON.stringify(pages[page - 1] ?? []), { status: 200 });
   };
-  assert.deepEqual(await readIssues("o/r", "tok", f as any), [{ number: 1, kind: "test-failed", repo: "figcraft", version: "0.18.2", channel: null }, { number: 4, kind: "stable-behind", repo: "lightcraft", version: "0.21.1", channel: null }]);
+  assert.deepEqual(await readIssues("o/r", "tok", f as any), [{ number: 1, kind: "test-failed", repo: "figcraft", version: "0.18.2", channel: null }, { number: 4, kind: "update-lag", repo: "lightcraft", version: "0.21.1", channel: null }]);
   assert.equal(urls.length, 2, "a short page ends the listing");
   assert.ok(urls[0].startsWith("https://api.github.com/repos/o/r/issues?labels=artcraft-nix&state=open&per_page=100&page=1"));
   await assert.rejects(readIssues("o/r", "tok", async () => Response.json([], { status: 500 })), /HTTP 500/);

@@ -46,8 +46,8 @@ export interface OpenIssue {
   kind: string;
   repo: string | null;
   version: string | null;
-  /** The issue's scope (a system, or "stable" for the NixOS-stable
-   * snapshot); null for main's. */
+  /** The issue's scope (e.g. a system or secondary scope); null for main's
+   * primary pins. */
   channel?: string | null;
   /** An issue for the record (an integrity issue with no hold). */
   record?: true;
@@ -98,7 +98,7 @@ const words = (kind: string) => WORDS[kind] ?? kind.replace(/-/g, " ");
 export function explaining(repo: string, version: string, issues: OpenIssue[]): OpenIssue | null {
   const ranked = issues.flatMap((i) => {
     if (i.kind === "env-broken") return [{ ...i, tier: 2 }];
-    // Only main's own: the stable snapshot's problems explain nothing here.
+    // Only main's primary pins: scoped issues explain nothing here.
     if (i.repo !== repo || !KIND_ORDER.includes(i.kind) || i.channel || i.record) return [];
     if (i.version === version) return [{ ...i, tier: 0 }];
     if (i.kind === "resolve-failed" && i.version === null) return [{ ...i, tier: 1 }];

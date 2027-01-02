@@ -1,10 +1,9 @@
-# module-eval: the NixOS module, evaluated on this nixpkgs (or NixOS
-# stable's, onStable): defaults, apps, excludeApps, the companions,
-# nixpkgs = "stable", unavailable packages, a typo in apps (which must fail),
-# and analytics-hosts (hostFileBlockAnalytics, read from the evaluated
-# config.networking.hosts), and fonts (programs.artcraft.fonts: what goes
-# in fonts.packages, the warning, and the font folder's /etc entry and
-# tmpfiles rules). Every case is decided at evaluation; the
+# module-eval: the NixOS modules (`default`, `artcraft`, `figcraft-server`),
+# evaluated on this nixpkgs: caller-built defaults, pinned package overrides,
+# apps, excludeApps, companions, unavailable packages, partial overrides,
+# removed options, typos, synthetic Darwin behavior, analytics-hosts
+# (`hostFileBlockAnalytics`), fonts (`programs.artcraft.fonts`), and
+# `services.figcraft-server`. Every case is decided at evaluation; the
 # derivation lists them and fails on any that don't hold.
 {
   lib,
@@ -13,16 +12,6 @@
   pkgs,
   self,
   nixosPath,
-  onStable ? false,
-  # The package set under test: the flake's, or a NixOS-stable suite's (the
-  # stable set, or stable-next's), which the module's nixpkgs = "stable"
-  # then installs.
-  set ? (
-    if onStable then
-      self.legacyPackages.${stdenv.hostPlatform.system}.stable
-    else
-      self.packages.${stdenv.hostPlatform.system}
-  ),
 }:
 let
   inherit (stdenv.hostPlatform) system;
@@ -49,27 +38,50 @@ let
         cfg
       ];
     }).config;
-  # Exercise the flake's wiring too. Give the exported module this suite's
-  # sets, so stable-next tests the proposed snapshot and the default suite
-  # never fetches stable.
-  modulesFor =
-    ours':
-    ((import ../flake.nix).outputs {
-      nixpkgs = { inherit lib; };
-      self = {
-        packages.${system} = if onStable then self.packages.${system} else ours';
-        legacyPackages.${system}.stable = if onStable then ours' else { };
-      };
-    }).nixosModules;
-  moduleFor = ours': (modulesFor ours').default;
-  eval = evalWith (moduleFor set);
+  eval = evalWith self.nixosModules.default;
   # The same configuration without the module (its options' values unset).
   evalPlain = cfg: evalWith { } cfg;
 
-  setName = if onStable then "stable" else "unstable";
-  stableOpt = lib.optionalAttrs onStable { programs.artcraft.nixpkgs = "stable"; };
-  serverStableOpt = lib.optionalAttrs onStable { services.figcraft-server.nixpkgs = "stable"; };
-  ours = set;
+  ours = import ../pkgs { inherit pkgs; };
+  pinned = self.packages.${system};
+
+  probeOverlay = _final: prev: {
+    makeWrapper = prev.makeWrapper.overrideAttrs (_: {
+      artcraftProbe = "1";
+    });
+    carlito = prev.carlito.overrideAttrs (_: {
+      artcraftFontProbe = "1";
+    });
+  };
+  probePkgs = import nixosPath {
+    inherit system;
+    overlays = [ probeOverlay ];
+    config = { };
+  };
+  probeOurs = import ../pkgs { pkgs = probePkgs; };
+
+  darwinPkgs = pkgs // {
+    stdenv = pkgs.stdenv // {
+      hostPlatform = pkgs.stdenv.hostPlatform // {
+        system = "x86_64-darwin";
+      };
+    };
+    # NixOS's nixpkgs module calls `pkgs.appendOverlays`, which would otherwise
+    # rebuild the original Linux `pkgs` from its closure.
+    appendOverlays = _: darwinPkgs;
+  };
+  evalDarwin =
+    cfg:
+    (import "${nixosPath}/nixos/lib/eval-config.nix" {
+      system = null;
+      modules = [
+        self.nixosModules.default
+        base
+        { nixpkgs.pkgs = darwinPkgs; }
+        cfg
+      ];
+    }).config;
+
   # Today's availability: a package whose files upstream deleted is never
   # installed, so the expectations leave it out.
   availableIn = pkgSet: n: pkgSet ? ${n} && !(pkgSet.${n}.meta.unavailable or false);
@@ -108,6 +120,7 @@ let
     nixpkgs.config.allowUnfree = true;
   };
   fails = v: !(builtins.tryEval (builtins.deepSeq v v)).success;
+  failedAssertions = config: map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
 
   # The gate with real markers (pins merged by lib/versions.nix): a desktop
   # app, Studio and a companion, as the update run would publish them.
@@ -120,39 +133,36 @@ let
   };
   marked = import ../pkgs {
     inherit pkgs;
-    pinsDir = if onStable then ../versions/stable else ../versions;
-    nixpkgs = if onStable then "stable" else "unstable";
     pinsOverlay = {
       gridcraft = marker [ "gridcraft" ];
       artcraft = marker [ "artcraft-studio" ];
       figcraft = marker [ "figcraft-server" ];
     };
   };
-  goneCfg = evalWith (moduleFor marked) (
-    lib.recursiveUpdate stableOpt {
-      programs.artcraft.enable = true;
-      programs.artcraft.apps = [
+  goneCfg = eval {
+    programs.artcraft = {
+      enable = true;
+      packages = marked;
+      apps = [
         "photocraft"
         "gridcraft"
         "artcraft-studio"
         "figcraft"
         "figcraft-server"
       ];
-    }
-  );
+    };
+  };
 
-  on = cfg: eval (lib.recursiveUpdate stableOpt cfg);
   doctorOnly =
     apps: excludeApps:
     let
-      c = evalWith (moduleFor marked) (
-        lib.recursiveUpdate stableOpt {
-          programs.artcraft = {
-            enable = true;
-            inherit apps excludeApps;
-          };
-        }
-      );
+      c = eval {
+        programs.artcraft = {
+          enable = true;
+          packages = marked;
+          inherit apps excludeApps;
+        };
+      };
     in
     installedNames c == expectInstalled [ ] && !c.hardware.graphics.enable;
   userHosts = {
@@ -165,16 +175,12 @@ let
   serverOn =
     cfg:
     eval (
-      lib.recursiveUpdate (
-        serverStableOpt
-        // lib.optionalAttrs (!available "figcraft-server") {
-          services.figcraft-server.package = fakeServerPkg;
-        }
-      ) cfg
+      lib.recursiveUpdate (lib.optionalAttrs (!available "figcraft-server") {
+        services.figcraft-server.package = fakeServerPkg;
+      }) cfg
     );
   serverWarnings =
     config: builtins.filter (w: lib.hasPrefix "services.figcraft-server:" w) config.warnings;
-  failedAssertions = config: map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
   serverToml =
     config:
     let
@@ -182,30 +188,32 @@ let
     in
     if builtins.isString v then builtins.fromJSON v else v;
   serverUnit = config: config.systemd.services.figcraft-server or null;
-  serverGoneCfg = evalWith (moduleFor marked) (
-    lib.recursiveUpdate serverStableOpt {
-      services.figcraft-server = {
-        enable = true;
-        openFirewall = true;
-        backup.enable = true;
-      };
-    }
-  );
-  serverMissingCfg = evalWith (moduleFor (removeAttrs ours [ "figcraft-server" ])) (
-    lib.recursiveUpdate serverStableOpt {
-      services.figcraft-server.enable = true;
-    }
-  );
+  serverGoneCfg = eval {
+    services.figcraft-server = {
+      enable = true;
+      package = marked.figcraft-server;
+      openFirewall = true;
+      backup.enable = true;
+    };
+  };
+  serverNullCfg = eval {
+    services.figcraft-server = {
+      enable = true;
+      package = null;
+      openFirewall = true;
+      backup.enable = true;
+    };
+  };
 
   cases = {
-    "defaults: every desktop app, Studio and the doctor (${setName})" =
-      installedNames (on {
+    "defaults: every desktop app, Studio and the doctor" =
+      installedNames (eval {
         programs.artcraft.enable = true;
       }) == expectInstalled desktop;
     "defaults: hardware.graphics on" =
-      (on { programs.artcraft.enable = true; }).hardware.graphics.enable;
+      (eval { programs.artcraft.enable = true; }).hardware.graphics.enable;
     "only the headless companions: no hardware.graphics" =
-      !(on {
+      !(eval {
         programs.artcraft = {
           enable = true;
           apps = [
@@ -215,7 +223,7 @@ let
         };
       }).hardware.graphics.enable;
     "apps: only those, companions included" =
-      installedNames (on {
+      installedNames (eval {
         programs.artcraft.enable = true;
         programs.artcraft.apps = [
           someApp
@@ -230,7 +238,7 @@ let
         ]
       );
     "excludeApps: leaves Studio out" =
-      installedNames (on {
+      installedNames (eval {
         programs.artcraft.enable = true;
         programs.artcraft.excludeApps = [ "artcraft-studio" ];
       }) == expectInstalled (lib.remove "artcraft-studio" desktop);
@@ -238,24 +246,139 @@ let
     "excludeApps applies to an explicit selection" = doctorOnly [ someApp ] [ someApp ];
     "unavailable app alone: only the doctor, without graphics" = doctorOnly [ "gridcraft" ] [ ];
     "disabled: installs nothing" =
-      installedNames (on {
+      installedNames (eval {
         programs.artcraft.apps = [ "photocraft" ];
       }) == [ ];
-    "a typo in apps fails evaluation" =
-      fails
-        (on {
+    "a typo in apps fails evaluation" = fails (
+      map (p: p.drvPath)
+        (eval {
           programs.artcraft.enable = true;
           programs.artcraft.apps = [ "photocraf" ];
-        }).environment.systemPackages;
-    "the packages come from the ${setName} set" =
+        }).environment.systemPackages
+    );
+    "caller-built defaults follow system nixpkgs overlay; pinned override restores self.packages while fonts stay caller-built" =
       let
-        c = on {
-          programs.artcraft.enable = true;
-          programs.artcraft.apps = [ someApp ];
+        defaultCfg = eval {
+          nixpkgs.overlays = [ probeOverlay ];
+          programs.artcraft = {
+            enable = true;
+            apps = [ someApp ];
+          };
+          services.figcraft-server.enable = true;
         };
-        p = lib.findFirst (x: lib.getName x == someApp) null c.environment.systemPackages;
+        pinnedCfg = eval {
+          nixpkgs.overlays = [ probeOverlay ];
+          programs.artcraft = {
+            enable = true;
+            apps = [ someApp ];
+            packages = pinned;
+          };
+          services.figcraft-server = {
+            enable = true;
+            package = pinned.figcraft-server;
+          };
+        };
+        findPkg = name: list: lib.findFirst (x: lib.isDerivation x && lib.getName x == name) null list;
+        defaultApp = findPkg someApp defaultCfg.environment.systemPackages;
+        defaultDoctor = findPkg "artcraft-nix" defaultCfg.environment.systemPackages;
+        defaultCarlito = findPkg "carlito" defaultCfg.fonts.packages;
+        pinnedApp = findPkg someApp pinnedCfg.environment.systemPackages;
+        pinnedDoctor = findPkg "artcraft-nix" pinnedCfg.environment.systemPackages;
+        pinnedCarlito = findPkg "carlito" pinnedCfg.fonts.packages;
       in
-      p != null && p.drvPath == ours.${someApp}.drvPath;
+      probeOurs.${someApp}.drvPath != pinned.${someApp}.drvPath
+      && probeOurs.doctor.drvPath != pinned.doctor.drvPath
+      && probePkgs.carlito.drvPath != pkgs.carlito.drvPath
+      && failedAssertions defaultCfg == [ ]
+      && failedAssertions pinnedCfg == [ ]
+      && defaultApp != null
+      && defaultApp.drvPath == probeOurs.${someApp}.drvPath
+      && defaultDoctor != null
+      && defaultDoctor.drvPath == probeOurs.doctor.drvPath
+      && defaultCarlito != null
+      && defaultCarlito.drvPath == probePkgs.carlito.drvPath
+      && (
+        !available "figcraft-server"
+        || (
+          probeOurs.figcraft-server.drvPath != pinned.figcraft-server.drvPath
+          && defaultCfg.services.figcraft-server.package.drvPath == probeOurs.figcraft-server.drvPath
+          && pinnedCfg.services.figcraft-server.package.drvPath == pinned.figcraft-server.drvPath
+        )
+      )
+      && pinnedApp != null
+      && pinnedApp.drvPath == pinned.${someApp}.drvPath
+      && pinnedDoctor != null
+      && pinnedDoctor.drvPath == pinned.doctor.drvPath
+      && pinnedCarlito != null
+      && pinnedCarlito.drvPath == probePkgs.carlito.drvPath;
+    "partial override without doctor fails evaluation" =
+      let
+        c = eval {
+          programs.artcraft = {
+            enable = true;
+            packages = {
+              inherit (ours) photocraft;
+            };
+          };
+        };
+      in
+      fails (map (p: p.drvPath) c.environment.systemPackages) && fails c.warnings;
+    "valid override missing a selected app warns and installs only what is present" =
+      let
+        c = eval {
+          programs.artcraft = {
+            enable = true;
+            apps = [ someApp ];
+            packages = {
+              inherit (ours) doctor;
+            };
+          };
+        };
+      in
+      failedAssertions c == [ ]
+      && installedNames c == expectInstalled [ ]
+      && !c.hardware.graphics.enable
+      && builtins.any (
+        w: lib.hasInfix "${someApp} isn't installed" w && lib.hasInfix "programs.artcraft.packages" w
+      ) c.warnings;
+    "removed programs.artcraft.nixpkgs option triggers assertion even when disabled" =
+      let
+        disabled = eval { programs.artcraft.nixpkgs = "stable"; };
+        enabled = eval {
+          programs.artcraft = {
+            enable = true;
+            nixpkgs = "stable";
+          };
+        };
+        hasMsg =
+          c:
+          builtins.any (
+            m:
+            lib.hasInfix "programs.artcraft.nixpkgs" m
+            && lib.hasInfix "programs.artcraft.packages" m
+            && lib.hasInfix "artcraft-nix.packages." m
+          ) (failedAssertions c);
+      in
+      hasMsg disabled && hasMsg enabled;
+    "removed services.figcraft-server.nixpkgs option triggers assertion even when disabled" =
+      let
+        disabled = eval { services.figcraft-server.nixpkgs = "stable"; };
+        enabled = eval {
+          services.figcraft-server = {
+            enable = true;
+            nixpkgs = "stable";
+          };
+        };
+        hasMsg =
+          c:
+          builtins.any (
+            m:
+            lib.hasInfix "services.figcraft-server.nixpkgs" m
+            && lib.hasInfix "services.figcraft-server.package" m
+            && lib.hasInfix "artcraft-nix.packages." m
+          ) (failedAssertions c);
+      in
+      hasMsg disabled && hasMsg enabled;
     "the suite links exactly the available desktop packages" =
       sorted (map (p: p.drvPath) ours.default.paths) == sorted (map (n: ours.${n}.drvPath) desktop);
     "when both are installed, PdfCraft's CLI with OCR wins" =
@@ -296,6 +419,26 @@ let
             "artcraft-studio"
             "figcraft-server"
           ];
+    "synthetic Darwin: programs.artcraft disabled succeeds; enabled fails even with custom packages" =
+      let
+        disabled = evalDarwin { programs.artcraft.enable = false; };
+        enabledDefault = evalDarwin { programs.artcraft.enable = true; };
+        enabledOverride = evalDarwin {
+          programs.artcraft = {
+            enable = true;
+            packages = {
+              inherit (ours) doctor;
+            };
+          };
+        };
+      in
+      installedNames disabled == [ ]
+      && disabled.warnings == [ ]
+      && failedAssertions disabled == [ ]
+      && fails (map (p: p.drvPath) enabledDefault.environment.systemPackages)
+      && fails enabledDefault.warnings
+      && fails (map (p: p.drvPath) enabledOverride.environment.systemPackages)
+      && fails enabledOverride.warnings;
 
     # fonts
     "the free font set defaults to all three groups" =
@@ -305,7 +448,7 @@ let
       ours.fonts.passthru.entries == sorted (groups.metric ++ groups.lookalikes ++ groups.defaults);
     "fonts: by default the free groups, no unfree font and no warning (without allowUnfree)" =
       let
-        c = on { programs.artcraft.enable = true; };
+        c = eval { programs.artcraft.enable = true; };
       in
       lib.all (n: builtins.elem n (ourFonts c)) [
         "carlito"
@@ -319,11 +462,11 @@ let
       && fontWarnings c == [ ];
     "fonts: with allowUnfree, the Office fonts too" =
       let
-        c = on (lib.recursiveUpdate allowUnfree { programs.artcraft.enable = true; });
+        c = eval (lib.recursiveUpdate allowUnfree { programs.artcraft.enable = true; });
       in
       lib.all (n: builtins.elem n (ourFonts c)) (unfreeFonts ++ [ "carlito" ]) && fontWarnings c == [ ];
     "fonts: include takes groups and entries, exclude removes them" =
-      ourFonts (on {
+      ourFonts (eval {
         programs.artcraft = {
           enable = true;
           fonts.include = [
@@ -340,7 +483,7 @@ let
       ];
     "fonts: exclude takes a group from the default" =
       let
-        c = on (
+        c = eval (
           lib.recursiveUpdate allowUnfree {
             programs.artcraft.enable = true;
             programs.artcraft.fonts.exclude = [
@@ -359,7 +502,7 @@ let
       ];
     "fonts: include = [ ] installs none, and the folder stays" =
       let
-        c = on {
+        c = eval {
           programs.artcraft.enable = true;
           programs.artcraft.fonts.include = [ ];
         };
@@ -367,7 +510,7 @@ let
       ourFonts c == [ ] && folderOf c != null;
     "fonts: an unfree font in include, unfree = false: left out, with a warning" =
       let
-        c = on {
+        c = eval {
           programs.artcraft.enable = true;
           programs.artcraft.fonts.include = [
             "aptos"
@@ -379,31 +522,32 @@ let
       && lib.any (w: lib.hasInfix "aptos aren't installed" w) (fontWarnings c);
     "fonts: unfree = true without allowUnfree fails evaluation (nixpkgs' own error)" = fails (
       map (p: p.drvPath)
-        (on {
+        (eval {
           programs.artcraft.enable = true;
           programs.artcraft.fonts.unfree = true;
         }).fonts.packages
     );
-    "fonts: a typo in include fails evaluation" =
-      fails
-        (on {
+    "fonts: a typo in include fails evaluation" = fails (
+      map (p: p.drvPath)
+        (eval {
           programs.artcraft.enable = true;
           programs.artcraft.fonts.include = [ "carlit" ];
-        }).fonts.packages;
+        }).fonts.packages
+    );
     "fonts.enable = false, or enable = false: no fonts and no folder" =
       lib.all
         (c: fontNames c == plainFonts && folderOf c == null && fontRules c == [ ] && fontWarnings c == [ ])
         [
-          (on {
+          (eval {
             programs.artcraft.enable = true;
             programs.artcraft.fonts.enable = false;
           })
-          (on { programs.artcraft.fonts.include = [ "aptos" ]; })
+          (eval { programs.artcraft.fonts.include = [ "aptos" ]; })
         ];
     "fonts.folder: all (the default) links every font in fonts.packages and role font folders" =
       let
-        c = on { programs.artcraft.enable = true; };
-        withDejavu = on {
+        c = eval { programs.artcraft.enable = true; };
+        withDejavu = eval {
           programs.artcraft.enable = true;
           fonts.packages = [ pkgs.dejavu_fonts ];
         };
@@ -431,7 +575,7 @@ let
         ];
     "fonts.folder: all takes a plain path in fonts.packages too" =
       let
-        c = on {
+        c = eval {
           programs.artcraft.enable = true;
           fonts.packages = [ "${pkgs.caladea}" ];
         };
@@ -439,15 +583,15 @@ let
       !fails (toString (folderOf c));
     "fonts.folder: artcraft links only the module's fonts; none, no folder" =
       let
-        ours' = on {
+        ours' = eval {
           programs.artcraft.enable = true;
           programs.artcraft.fonts.folder = "artcraft";
         };
-        none = on {
+        none = eval {
           programs.artcraft.enable = true;
           programs.artcraft.fonts.folder = "none";
         };
-        excluded = on {
+        excluded = eval {
           programs.artcraft.enable = true;
           programs.artcraft.fonts.folder = "artcraft";
           programs.artcraft.fonts.exclude = [ "carlito" ];
@@ -476,16 +620,16 @@ let
       let
         markerFor = c: c.environment.etc."artcraft-nix/analytics-block".text or null;
       in
-      markerFor (on {
+      markerFor (eval {
         programs.artcraft.hostFileBlockAnalytics = true;
       }) == "${toString blocked}\n"
       &&
-        markerFor (on {
+        markerFor (eval {
           programs.artcraft.enable = true;
         }) == null;
     "analytics-hosts: on adds exactly the blocked names at 0.0.0.0 and ::" =
       let
-        h = hostsOf (on {
+        h = hostsOf (eval {
           programs.artcraft.hostFileBlockAnalytics = true;
         });
         plain = hostsOf (evalPlain { });
@@ -494,17 +638,17 @@ let
       && sorted (h."::" or [ ]) == sorted ((plain."::" or [ ]) ++ blocked);
     "analytics-hosts: blocks nothing disclosed" =
       let
-        h = hostsOf (on {
+        h = hostsOf (eval {
           programs.artcraft.hostFileBlockAnalytics = true;
         });
       in
       !builtins.any (n: builtins.any (addr: builtins.elem n addr) (builtins.attrValues h)) disclosed;
     "analytics-hosts: applies with enable = false and with Studio excluded" =
       let
-        a = hostsOf (on {
+        a = hostsOf (eval {
           programs.artcraft.hostFileBlockAnalytics = true;
         });
-        b = hostsOf (on {
+        b = hostsOf (eval {
           programs.artcraft.enable = true;
           programs.artcraft.excludeApps = [ "artcraft-studio" ];
           programs.artcraft.hostFileBlockAnalytics = true;
@@ -514,7 +658,7 @@ let
     "analytics-hosts: the user's own entries survive" =
       let
         h = hostsOf (
-          on (lib.recursiveUpdate userHosts { programs.artcraft.hostFileBlockAnalytics = true; })
+          eval (lib.recursiveUpdate userHosts { programs.artcraft.hostFileBlockAnalytics = true; })
         );
       in
       builtins.elem "ads.example" h."0.0.0.0"
@@ -522,10 +666,10 @@ let
       && builtins.elem "mine.example" h."127.0.0.2"
       && lib.all (n: builtins.elem n h."0.0.0.0" && builtins.elem n h."::") blocked;
     "analytics-hosts: off adds nothing" =
-      hostsOf (on {
+      hostsOf (eval {
         programs.artcraft.enable = true;
       }) == hostsOf (evalPlain { })
-      && hostsOf (on userHosts) == hostsOf (evalPlain userHosts);
+      && hostsOf (eval userHosts) == hostsOf (evalPlain userHosts);
 
     # services.figcraft-server
     "figcraft-server: disabled adds no unit, config, firewall port, package or backup" =
@@ -573,9 +717,9 @@ let
       && builtins.elem c.services.figcraft-server.package.drvPath (
         map (p: p.drvPath) c.environment.systemPackages
       );
-    "figcraft-server: package comes from the ${setName} set (or warns cleanly if unavailable)" =
+    "figcraft-server: default package is built with caller nixpkgs (or warns cleanly if unavailable)" =
       let
-        c = eval (lib.recursiveUpdate serverStableOpt { services.figcraft-server.enable = true; });
+        c = eval { services.figcraft-server.enable = true; };
       in
       if available "figcraft-server" then
         c.services.figcraft-server.package.drvPath == ours.figcraft-server.drvPath
@@ -583,7 +727,7 @@ let
         && serverWarnings c == [ ]
       else
         serverUnit c == null && serverWarnings c != [ ];
-    "figcraft-server: package override works without touching the flake package set" =
+    "figcraft-server: package override works" =
       let
         c = eval {
           services.figcraft-server = {
@@ -597,6 +741,36 @@ let
         builtins.unsafeDiscardStringContext (serverUnit c).serviceConfig.ExecStart
       )
       && serverWarnings c == [ ];
+    "figcraft-server: synthetic Darwin (disabled, enabled default, explicit package, explicit null)" =
+      let
+        disabled = evalDarwin { services.figcraft-server.enable = false; };
+        enabledDefault = evalDarwin { services.figcraft-server.enable = true; };
+        enabledExplicit = evalDarwin {
+          services.figcraft-server = {
+            enable = true;
+            package = fakeServerPkg;
+          };
+        };
+        enabledNull = evalDarwin {
+          services.figcraft-server = {
+            enable = true;
+            package = null;
+          };
+        };
+      in
+      serverUnit disabled == null
+      && serverWarnings disabled == [ ]
+      && failedAssertions disabled == [ ]
+      && fails (serverUnit enabledDefault == null)
+      && fails (serverWarnings enabledDefault)
+      && serverUnit enabledExplicit != null
+      && serverWarnings enabledExplicit == [ ]
+      && failedAssertions enabledExplicit == [ ]
+      && serverUnit enabledNull == null
+      && builtins.any (lib.hasInfix "services.figcraft-server.package is null") (
+        serverWarnings enabledNull
+      )
+      && failedAssertions enabledNull == [ ];
     "figcraft-server: IPv6 loopback brackets listen and keeps loopback IP restriction" =
       let
         c = serverOn {
@@ -697,30 +871,51 @@ let
       && c.systemd.timers.figcraft-backup.timerConfig.Persistent == true
       && lib.hasInfix "/var/backups/custom-figcraft" c.systemd.services.figcraft-backup.script
       && lib.hasInfix "-mtime +14" c.systemd.services.figcraft-backup.script;
-    "figcraft-server: unavailable (real marker) and missing from set warn and leave service off" =
+    "figcraft-server: unavailable (real marker) and null package warn and leave service off" =
       serverUnit serverGoneCfg == null
       && !(serverGoneCfg.environment.etc ? "figcraft-server/server.toml")
       && !(builtins.elem 47900 serverGoneCfg.networking.firewall.allowedTCPPorts)
       && !(serverGoneCfg.systemd.services ? figcraft-backup)
       && !(serverGoneCfg.systemd.timers ? figcraft-backup)
       && builtins.any (lib.hasInfix "upstream deleted its release files") (serverWarnings serverGoneCfg)
-      && serverUnit serverMissingCfg == null
-      && builtins.any (lib.hasInfix "isn't in the ${setName} set yet") (serverWarnings serverMissingCfg);
-    "figcraft-server: standalone nixosModules.figcraft-server works and deduplicates with default" =
+      && serverUnit serverNullCfg == null
+      && !(serverNullCfg.environment.etc ? "figcraft-server/server.toml")
+      && !(builtins.elem 47900 serverNullCfg.networking.firewall.allowedTCPPorts)
+      && !(serverNullCfg.systemd.services ? figcraft-backup)
+      && !(serverNullCfg.systemd.timers ? figcraft-backup)
+      && builtins.any (lib.hasInfix "services.figcraft-server.package is null") (
+        serverWarnings serverNullCfg
+      );
+    "figcraft-server: standalone nixosModules.figcraft-server works and dual imports deduplicate" =
       let
-        mods = modulesFor set;
-        standalone = evalWith mods.figcraft-server {
+        standalone = evalWith self.nixosModules.figcraft-server {
           services.figcraft-server = {
             enable = true;
             package = fakeServerPkg;
           };
         };
-        both =
+        bothServer =
           (import "${nixosPath}/nixos/lib/eval-config.nix" {
             inherit system;
             modules = [
-              mods.default
-              mods.figcraft-server
+              self.nixosModules.default
+              self.nixosModules.figcraft-server
+              base
+              {
+                programs.artcraft.enable = true;
+                services.figcraft-server = {
+                  enable = true;
+                  package = fakeServerPkg;
+                };
+              }
+            ];
+          }).config;
+        bothArtcraft =
+          (import "${nixosPath}/nixos/lib/eval-config.nix" {
+            inherit system;
+            modules = [
+              self.nixosModules.default
+              self.nixosModules.artcraft
               base
               {
                 programs.artcraft.enable = true;
@@ -733,9 +928,12 @@ let
           }).config;
       in
       serverUnit standalone != null
-      && serverUnit both != null
-      && both.programs.artcraft.enable
-      && failedAssertions both == [ ];
+      && serverUnit bothServer != null
+      && bothServer.programs.artcraft.enable
+      && failedAssertions bothServer == [ ]
+      && serverUnit bothArtcraft != null
+      && bothArtcraft.programs.artcraft.enable
+      && failedAssertions bothArtcraft == [ ];
     "figcraft-server: invalid settings and paths trigger assertions" =
       let
         hasErr = cfg: needle: builtins.any (lib.hasInfix needle) (failedAssertions (serverOn cfg));

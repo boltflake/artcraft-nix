@@ -12,11 +12,11 @@
 //   docs/status-demo.html                                          the demo page
 //
 // What's real: every upstream version, tag, release time, asset ID and
-// digest (from upstream.json), and main's pins today (versions/*.json and
-// versions/stable/*.json). What's invented, and said so on the page: the
-// history of main before today (a simulated watcher and update queue
-// publishing each release as it came; commit times, queue times, release
-// names), and the live scenario on 2026-11-22 (DEMO below).
+// digest (from the frozen historical upstream.json). What's invented, and
+// said so on the page: the history of main before 2026-11-22 (a simulated
+// watcher and update queue publishing each release as it came; commit times,
+// queue times, release names), and the live scenario on 2026-11-22 (DEMO
+// below).
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -59,8 +59,6 @@ const upstream: Record<string, any[]> = readJson(join(HERE, "upstream.json"));
 
 // ---- Pins ----------------------------------------------------------------
 
-const realPins = new Map<string, Pin>(SOURCES.map((s) => [s.repo, readJson(join(ROOT, "versions", `${s.repo}.json`)) as Pin]));
-
 /** A repository's eligible releases, oldest first. */
 function eligible(repo: string): Release[] {
   const source = sourceOf(repo);
@@ -68,13 +66,11 @@ function eligible(repo: string): Release[] {
     .sort((a, b) => Date.parse(a.publishedAt!) - Date.parse(b.publishedAt!));
 }
 
-/** The pin for a release: main's own file when it's main's version today,
- * otherwise built from the release's assets as pin.ts would write it. */
+/** The pin for a release, built purely from the frozen release's assets in
+ * upstream.json as pin.ts would write it. */
 function pinOf(repo: string, r: Release): Pin {
   const source = sourceOf(repo);
   const version = versionOf(source, r.tag)!;
-  const real = realPins.get(repo);
-  if (real && real.version === version) return structuredClone(real);
   const by = new Map(r.assets.map((a) => [a.name, a]));
   const ref = (name: string) => ({ assetId: Number(by.get(name)!.id), digest: by.get(name)!.digest! });
   const packages: Pin["packages"] = {};
@@ -85,12 +81,14 @@ function pinOf(repo: string, r: Release): Pin {
   return { repo, version, tag: r.tag, releaseId: Number(r.id), manifest: ref(MANIFEST), signature: ref(SIGNATURE), packages, released: { at: new Date(r.publishedAt!).toISOString(), kind: "published" } };
 }
 
-/** A repository's newest eligible release in the snapshot, as a pin. */
-function tipPin(repo: string): Pin {
-  const last = eligible(repo).at(-1);
-  if (!last) throw new Error(`${repo}: no eligible release in upstream.json`);
-  return pinOf(repo, last);
-}
+/** Each repository's latest frozen historical pin from upstream.json. */
+const historicalPins = new Map<string, Pin>(
+  SOURCES.filter(({ repo }) => Object.hasOwn(upstream, repo)).map(({ repo }) => {
+    const latest = eligible(repo).at(-1);
+    if (!latest) throw new Error(`${repo}: no eligible release in upstream.json`);
+    return [repo, pinOf(repo, latest)];
+  }),
+);
 
 // ---- The simulated history -------------------------------------------------
 
@@ -101,7 +99,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 
 interface FixtureCommit { commit: string; at: string; message: string; files: Record<string, unknown> }
 
-function history(repos: string[], behind: { repo: string; version: string } | null) {
+function history(repos: string[]) {
   const made: { at: number; message: string; files: Record<string, unknown> }[] = [];
   const push = (at: number, message: string, files: Record<string, unknown>) => { made.push({ at, message, files }); };
   /** The commits in time order, each hash chained to its parent's. */
@@ -115,14 +113,14 @@ function history(repos: string[], behind: { repo: string; version: string } | nu
   };
   // The first pins: each repository's newest eligible release by START.
   const start = Date.parse(START);
-  const first: Record<string, unknown> = { "versions/nixpkgs-stable.json": readJson(join(ROOT, "versions", "nixpkgs-stable.json")) };
+  const first: Record<string, unknown> = {};
   const pending: { repo: string; release: Release; seen: number }[] = [];
   for (const repo of repos) {
     const list = eligible(repo);
     const before = list.filter((r) => Date.parse(r.publishedAt!) <= start);
     const initial = before.at(-1) ?? list[0];
-    const pin = pinOf(repo, initial);
-    const files = { [`versions/${repo}.json`]: pin, [`versions/stable/${repo}.json`]: pin };
+    const pin = initial === list.at(-1) ? structuredClone(historicalPins.get(repo)!) : pinOf(repo, initial);
+    const files = { [`versions/${repo}.json`]: pin };
     // A repository with no release yet is added by hand after its first.
     if (before.length) Object.assign(first, files);
     else push(Date.parse(initial.publishedAt!) + 3 * 3600e3, `Add ${repo}\n\nIts first release, pinned with pin.ts through branch CI.\n`, files);
@@ -164,10 +162,9 @@ function history(repos: string[], behind: { repo: string; version: string } | nu
     const files: Record<string, unknown> = {};
     const moved: string[] = [];
     for (const [repo, p] of [...byRepo].sort(([a], [b]) => SOURCES.findIndex((s) => s.repo === a) - SOURCES.findIndex((s) => s.repo === b))) {
-      const pin = pinOf(repo, p.release);
+      const latest = historicalPins.get(repo)!;
+      const pin = p.release.tag === latest.tag ? structuredClone(latest) : pinOf(repo, p.release);
       files[`versions/${repo}.json`] = pin;
-      // The stable snapshot follows, except where the demo keeps it behind.
-      if (!(behind && behind.repo === repo && behind.version === pin.version)) files[`versions/stable/${repo}.json`] = pin;
       moved.push(`${repo} ${pin.version}`);
     }
     push(at, `Update ${moved.join(", ")}\n\nArtcraft-Release: ${day}.${n}\nArtcraft-Queue: ${queue}\nArtcraft-Waited: ${waited}\n`, files);
@@ -179,31 +176,30 @@ function history(repos: string[], behind: { repo: string; version: string } | nu
 
 const DEMO_INVENTED = [
   "PhotoCraft 0.23.2 and VectorCraft 0.24.2 (being tested, and found), FigCraft 0.18.2 (held for a failed smoke) and MaterialCraft 0.4.2 (waiting, incomplete upstream) don't exist;",
-  "the FigCraft server's files are not gone; CADCraft's watcher read didn't fail; NixOS stable isn't behind on LightCraft;",
+  "the FigCraft server's files are not gone; CADCraft's watcher read didn't fail;",
   "and main's history before today is simulated: a watcher and update queue publishing each real release as it came, so every commit time, queue time, delivery and release name is made up.",
 ].join(" ");
 const DEMO_REAL = "every upstream version and release time (GitHub's `publishedAt`, read on 22 Nov 2026), and main's pins on 22 Nov 2026 (all current).";
-const SAMPLE = ["photocraft", "vectorcraft", "figcraft", "figcraft-server", "materialcraft", "cadcraft", "lightcraft"];
+const SAMPLE = ["photocraft", "vectorcraft", "figcraft", "figcraft-server", "materialcraft", "cadcraft"];
 
 /** The live scenario. The check's set (demo false) adds what the demo
  * leaves out: a pulled pin (Studio: upstream's highest eligible below
- * main's), a same-tag re-upload under test (PdfCraft: main's version, other
- * files), an open stable-broken issue, and an unavailable marker the stable
- * snapshot hasn't taken. */
+ * main's) and a same-tag re-upload under test (PdfCraft: main's version,
+ * other files). */
 function scenario(repos: string[], h: ReturnType<typeof history>, demo: boolean) {
   const has = (r: string) => repos.includes(r);
   // FigCraft's server: its assets confirmed gone on 21 Nov (a publish with
-  // no version change, so no release); in the demo, stable's copy too.
+  // no version change, so no release).
   if (has("figcraft")) {
-    const pin = { ...tipPin("figcraft"), unavailable: { since: "2026-11-21T08:02:00.000Z", issue: 40, packages: ["figcraft-server"] } };
+    const pin = { ...structuredClone(historicalPins.get("figcraft")!), unavailable: { since: "2026-11-21T08:02:00.000Z", issue: 40, packages: ["figcraft-server"] } };
     h.push(Date.parse("2026-11-21T08:09:00Z"), "Mark figcraft-server unavailable\n\nIts pinned assets are gone upstream (#40).\n",
-      { "versions/figcraft.json": pin, ...(demo ? { "versions/stable/figcraft.json": pin } : {}) });
+      { "versions/figcraft.json": pin });
   }
   // The watcher's state as /health returns it (watcher/src/watcher.ts).
   const read = (i: number) => iso(Date.parse(NOW) - (40 + i * 7) * 1000);
   const repoStates: Record<string, unknown> = {};
   repos.forEach((repo, i) => {
-    const main = tipPin(repo);
+    const main = historicalPins.get(repo)!;
     const override: Record<string, [string, string]> = {
       photocraft: ["0.23.2", "2026-11-22T13:51:40.000Z"],
       vectorcraft: ["0.24.2", "2026-11-22T13:58:10.000Z"],
@@ -226,21 +222,18 @@ function scenario(repos: string[], h: ReturnType<typeof history>, demo: boolean)
     ...(has("photocraft") ? [{ id: 19_663_004_211, created: "2026-11-22T13:52:02Z", status: "in_progress", inputs: [{ name: "photocraft", version: "0.23.2" }] }] : []),
     ...(has("vectorcraft") ? [{ id: 19_663_201_877, created: "2026-11-22T13:58:31Z", status: "pending", inputs: [] }] : []),
     ...(!demo && has("pdfcraft") ? [{ id: 19_663_004_377, created: "2026-11-22T13:58:10Z", status: "in_progress",
-      inputs: [{ name: "pdfcraft", version: tipPin("pdfcraft").version, fingerprint: `SHA256SUMS.txt=900000001:sha256:${"0".repeat(63)}1` }] }] : []),
+      inputs: [{ name: "pdfcraft", version: historicalPins.get("pdfcraft")!.version, fingerprint: `SHA256SUMS.txt=900000001:sha256:${"0".repeat(63)}1` }] }] : []),
   ];
   const issues = [
     ...(has("figcraft") ? [{ number: 40, kind: "unavailable", repo: "figcraft", version: "0.18.1" }, { number: 41, kind: "test-failed", repo: "figcraft", version: "0.18.2" }] : []),
     ...(has("materialcraft") ? [{ number: 43, kind: "incomplete-release", repo: "materialcraft", version: "0.4.2" }] : []),
-    ...(has("lightcraft") ? [{ number: 44, kind: "stable-behind", repo: "lightcraft", version: "0.21.1" }] : []),
-    ...(demo ? [] : [{ number: 46, kind: "stable-broken", repo: null, version: null }]),
   ];
   return { health: keys, reads: { runs, issues } };
 }
 
 function write(dir: string, repos: string[], demo: boolean) {
   mkdirSync(dir, { recursive: true });
-  const behind = repos.includes("lightcraft") ? { repo: "lightcraft", version: tipPin("lightcraft").version } : null;
-  const h = history(repos, behind);
+  const h = history(repos);
   const { health, reads } = scenario(repos, h, demo);
   const meta: Record<string, unknown> = { now: NOW, repo: REPO };
   if (demo) meta.demo = { now: NOW, real: DEMO_REAL, invented: DEMO_INVENTED, sample: SAMPLE } satisfies DemoInfo;

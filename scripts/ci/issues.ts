@@ -49,8 +49,6 @@ import { client, type Client, type Issue } from "./gh.ts";
 export const PROBLEMS = new Set([
   // Run and test results.
   "update-failed", "test-failed", "combination-failed", "env-broken", "resolve-failed",
-  // NixOS stable.
-  "stable-broken", "stable-behind", "stable-unfetchable",
   // Pins and releases (integrity also covers signatures).
   "bump-waiting", "downgrade", "integrity", "no-match", "latest-mismatch", "tag-mismatch",
   // New here.
@@ -81,8 +79,6 @@ export const CLOSES: Record<string, Rule | Rule[]> = {
   // source problems, and (CLOSED_BY_PASS) a test failure at that version
   // (main has it) or another (superseded); a downgrade once back at or above
   // the pulled version.
-  // resolve-failed per scope: main's pin (no channel) here, the stable
-  // snapshot's by its own probe (`probed`, channel "stable").
   pass: [{ kinds: new Set(["integrity", "no-match"]), match: ["package"] },
     { kinds: new Set(["resolve-failed"]), match: ["package", "channel"] },
     { kinds: new Set(["downgrade"]), match: ["package"], caughtUp: true }],
@@ -98,7 +94,6 @@ export const CLOSES: Record<string, Rule | Rule[]> = {
   "incomplete-ok": { kinds: new Set(["incomplete-release"]), match: ["package"], sameVersion: true, incomplete: true },
   // main's pin has no marker and its downloads answer: the change that ended
   // it has landed (only resolve says this, from main's pin).
-  // Per scope: main's pin, or the stable snapshot's (channel "stable").
   available: { kinds: new Set(["unavailable"]), match: ["package", "channel"] },
   "run-ok": { kinds: new Set(["update-failed"]), match: ["channel"] },
   "latest-match": { kinds: new Set(["latest-mismatch"]), match: [] },
@@ -106,12 +101,9 @@ export const CLOSES: Record<string, Rule | Rule[]> = {
   "tag-ok": { kinds: new Set(["tag-mismatch"]), match: [] },
   "watcher-healthy": { kinds: new Set(["watcher-stalled", "watcher-auth"]), match: [] },
   "lag-ok": { kinds: new Set(["update-lag"]), match: ["package"] },
-  "stable-current": { kinds: new Set(["stable-behind"]), match: [] },
-  "stable-ok": { kinds: new Set(["stable-broken"]), match: [] },
-  fetchable: { kinds: new Set(["stable-unfetchable"]), match: [] },
-  // The committed list records the host (studio-hosts.ts): per host and pin.
-  // studio-hosts.ts says it for each host the committed list records (and
-  // for a working extraction), per scope.
+  // The committed list records the host (studio-hosts.ts): per host and
+  // channel (null -> `-`). studio-hosts.ts says it for each host the
+  // committed list records (and for a working extraction).
   "studio-hosts-ok": { kinds: new Set(["studio-hosts"]), match: ["package", "channel"] },
   "tooling-ok": { kinds: new Set(["tooling-outdated"]), match: ["package"] },
 };
@@ -121,7 +113,7 @@ const CLOSED_BY_PASS = new Set(["test-failed", "combination-failed"]);
 const PACKAGE_SCOPED = new Set(["test-failed", "combination-failed", "integrity", "resolve-failed", "update-lag",
   "no-match", "bump-waiting", "downgrade", "incomplete-release", "unavailable"]);
 // Valid inputs that aren't packages in versions/.
-const NON_PACKAGE_INPUTS = new Set(["nixpkgs", "nixpkgs-stable"]);
+const NON_PACKAGE_INPUTS = new Set(["nixpkgs"]);
 const WATCHER = new Set(["watcher-stalled", "watcher-auth"]);
 // About the run itself, not about what it read upstream.
 const RUN_SCOPED = new Set(["update-failed"]);
@@ -161,24 +153,15 @@ export function waitingReleases(issues: Issue[]): { repo: string; version: strin
   return out;
 }
 
-/** The main trees whose snapshot move stable-next turned down with complete
- * results (the open stable-behind's `tree:` fingerprint, from publish). */
-export function stuckTrees(issues: Issue[]): string[] {
-  const out: string[] = [];
-  for (const issue of issues) {
-    if (issue.state !== "open") continue;
-    const meta = metaOf(issue);
-    // A tree ID or nothing: a hand-edited value never stops the resolver.
-    const tree = /^tree:([0-9a-f]{40}|[0-9a-f]{64})$/.exec(meta?.fingerprint ?? "")?.[1];
-    if (meta?.key.split("/")[0] === "stable-behind" && tree) out.push(tree);
-  }
-  return out;
-}
-
-/** Whether any open `studio-hosts` issue exists (so update.yml runs the
- * Studio hosts diagnostic on quiet runs too, to close it once fixed). */
+/** Whether any open unscoped `studio-hosts` issue exists (channel `-`,
+ * ignoring retired scoped issues), so update.yml runs the Studio hosts
+ * diagnostic on quiet runs too, to close it once fixed. */
 export function hasStudioHostsIssue(issues: Issue[]): boolean {
-  return issues.some((i) => i.state === "open" && metaOf(i)?.key.split("/")[0] === "studio-hosts");
+  return issues.some((i) => {
+    if (i.state !== "open") return false;
+    const parts = metaOf(i)?.key.split("/");
+    return parts?.[0] === "studio-hosts" && parts[2] === "-";
+  });
 }
 
 /** The releases held by open issues, as the updater reads them (HELD_JSON). */
@@ -487,41 +470,19 @@ export function incompleteReason(waited: string | null, now: string | null | und
 }
 
 /** Evidence about main's tree as the run found it: stale once main moved
- * under the run (the main-scoped stable verdicts only; publish's are about
- * the tree it landed). */
-const TREE_BOUND = new Set(["stable-current", "stable-ok", "stable-broken", "env-ok"]);
+ * under the run. */
+const TREE_BOUND = new Set(["env-ok"]);
 /** Verdicts reached on the base checkout a run tested (narrow.ts): once main
  * moved under the run they judge a tree that's gone, and the retry on the new
  * main decides (a landed fix must not be answered by a new issue). */
 const BASE_VERDICTS = new Set(["test-failed", "combination-failed", "env-broken"]);
-/** Evidence about the snapshot as the run found it, dropped once it's gone:
- * resolve's about its downloads, for the whole snapshot (SNAPSHOT_BOUND) and
- * per pin (STABLE_SCOPED, channel "stable"), and the studio-hosts job's
- * diagnostic of the snapshot's Studio (also channel "stable"). */
-const SNAPSHOT_BOUND = new Set(["fetchable", "stable-unfetchable"]);
-const STABLE_SCOPED = new Set(["available", "unavailable", "probed", "resolve-failed", "studio-hosts", "studio-hosts-ok"]);
 
-/** One precedence for evidence several jobs give about the same key: a
- * landed tree's complete NixOS-stable verdict (publish's, unscoped)
- * supersedes main's from narrowing (decide's, scoped "main"). Without one,
- * main's counts, as the run-wide key, unless the landing changed what NixOS
- * stable builds (then nothing is known of the new tree). */
+/** Drop verdicts and tree-bound evidence from the old base once main moved
+ * under the run (main-moved, moved.ts); the retry on the new main decides. */
 export function precedence(observations: Observation[]): Observation[] {
-  const stable = new Set(["stable-ok", "stable-broken"]);
-  const verdict = observations.some((o) => stable.has(o.kind) && o.channel !== "main");
-  const changed = observations.some((o) => o.kind === "published" && o.stableChanged);
-  // Main moved under the run (main-moved, moved.ts): what this run said
-  // about main's tree was about the old one; the next run judges the new.
   const stale = observations.some((o) => o.kind === "main-moved");
-  // The snapshot resolve probed is gone too when main moved or the landing
-  // moved it: its download evidence is about pins no longer there.
-  const snapshotGone = stale || observations.some((o) => o.kind === "published" && o.snapshotMoved);
-  return observations
-    .filter((o) => !(stale && BASE_VERDICTS.has(o.kind)))
-    .filter((o) => !(stale && TREE_BOUND.has(o.kind) && !(stable.has(o.kind) && o.channel !== "main")))
-    .filter((o) => !(snapshotGone && (SNAPSHOT_BOUND.has(o.kind) || (o.channel === "stable" && STABLE_SCOPED.has(o.kind)))))
-    .filter((o) => !((verdict || changed) && stable.has(o.kind) && o.channel === "main"))
-    .map((o) => (stable.has(o.kind) && o.channel === "main" ? { ...o, channel: null } : o));
+  if (!stale) return observations;
+  return observations.filter((o) => !BASE_VERDICTS.has(o.kind) && !TREE_BOUND.has(o.kind));
 }
 
 /** When this run read upstream: SEEN_AT (update.yml's resolve job), or

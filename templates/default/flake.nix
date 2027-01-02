@@ -13,7 +13,7 @@
     # unstable. `nix-instantiate --find-file nixpkgs` shows where <nixpkgs>
     # comes from now; trace that to its channel or revision, and use that
     # branch.
-    # (This flake's packages bring their own nixpkgs either way.)
+    # (The module builds the apps with this nixpkgs by default.)
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     artcraft-nix.url = "github:boltflake/artcraft-nix";
   };
@@ -39,8 +39,10 @@
               # "The NixOS module" in artcraft-nix's README.
               # apps = [ "photocraft" "pdfcraft" ];   # install only these
               # excludeApps = [ "artcraft-studio" ];  # or leave some out
-              # nixpkgs = "stable";                   # NixOS stable's libraries
               # hostFileBlockAnalytics = true;        # block Studio's analytics loaders in /etc/hosts, for the whole machine
+              # To use artcraft-nix's pinned builds instead of your nixpkgs, wrap this
+              # module as `{ pkgs, ... }: { ... }` and set:
+              # packages = artcraft-nix.packages.${pkgs.stdenv.hostPlatform.system};
             };
           }
         ];

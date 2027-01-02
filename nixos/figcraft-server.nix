@@ -1,12 +1,5 @@
 # services.figcraft-server for NixOS (exported as nixosModules.figcraft-server
 # and included in nixosModules.default / nixosModules.artcraft).
-#
-#   packages: this flake's own packages, by system
-#   stable:   the NixOS-stable set (legacyPackages.<system>.stable), by system
-{
-  packages,
-  stable ? { },
-}:
 {
   _file = ./figcraft-server.nix;
   key = ./figcraft-server.nix;
@@ -24,19 +17,12 @@
         cfg = config.services.figcraft-server;
         inherit (pkgs.stdenv.hostPlatform) system;
 
-        ours =
-          (if cfg.nixpkgs == "stable" then stable else packages).${system}
-            or (throw "services.figcraft-server: artcraft-nix supports Linux only (x86_64 and aarch64), not ${system}");
-
         isUnavailable = cfg.package == null || (cfg.package.meta.unavailable or false);
         active = cfg.enable && !isUnavailable;
 
         unavailableReason =
           if cfg.package == null then
-            if !(ours ? figcraft-server) then
-              "it isn't in the ${cfg.nixpkgs} set yet"
-            else
-              "services.figcraft-server.package is null"
+            "services.figcraft-server.package is null"
           else
             "upstream deleted its release files (${
               cfg.package.passthru.unavailable.since or "recently"
@@ -108,30 +94,34 @@
         configFile = tomlFormat.generate "figcraft-server.toml" finalSettings;
       in
       {
+        imports = [
+          (lib.mkRemovedOptionModule [ "services" "figcraft-server" "nixpkgs" ] ''
+            Remove this option to use your system's nixpkgs.
+            To use artcraft-nix's pinned build instead, set services.figcraft-server.package to
+            artcraft-nix.packages.''${pkgs.stdenv.hostPlatform.system}.figcraft-server.
+          '')
+        ];
+
         options.services.figcraft-server = {
           enable = lib.mkEnableOption "FigCraft's headless collaboration server (`figcraft-server`)";
 
           package = lib.mkOption {
             type = lib.types.nullOr lib.types.package;
-            default = ours.figcraft-server or null;
-            defaultText = lib.literalExpression "packages.<system>.figcraft-server";
+            default =
+              if
+                builtins.elem system [
+                  "x86_64-linux"
+                  "aarch64-linux"
+                ]
+              then
+                (import ../pkgs { inherit pkgs; }).figcraft-server or null
+              else
+                throw "services.figcraft-server: artcraft-nix supports Linux only (x86_64 and aarch64), not ${system}";
+            defaultText = lib.literalExpression "(import ../pkgs { inherit pkgs; }).figcraft-server or null";
             description = ''
-              The `figcraft-server` package to run. Defaults to this flake's
-              `figcraft-server` package from the selected `nixpkgs` set.
-            '';
-          };
-
-          nixpkgs = lib.mkOption {
-            type = lib.types.enum [
-              "unstable"
-              "stable"
-            ];
-            default = "unstable";
-            description = ''
-              Whose libraries `figcraft-server` loads when `package` is left at
-              its default: `"unstable"` (this flake's nixos-unstable, the
-              default) or `"stable"` (the NixOS release this flake tests).
-              Ignored when `package` is set explicitly.
+              FigCraft server built with your nixpkgs.
+              Set an explicit package to use a different build.
+              A null package leaves the service inactive.
             '';
           };
 

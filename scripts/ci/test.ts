@@ -4,12 +4,11 @@
 //   node test.ts SET SYSTEM OUT_DIR [--part=PART]
 //
 // SET names what's tested: candidate, final, main, branch, or one input (a
-// repository, nixpkgs or nixpkgs-stable) for narrowing's "an input alone",
-// which runs only that repository's checks and the flake-wide ones (every
-// check for nixpkgs; for nixpkgs-stable only the flake-wide ones, its
-// verdict coming from NixOS stable's group, run in a leg of its own). Within one run every other check's derivation should be the same
-// as in "main alone"; to be sure, the base commit's checks are evaluated too,
-// and any check whose derivation differs from main's is run as well.
+// repository or nixpkgs) for narrowing's "an input alone", which runs only
+// that repository's checks and the flake-wide ones (every check for nixpkgs).
+// Within one run every other check's derivation should be the same as in
+// "main alone"; to be sure, the base commit's checks are evaluated too, and
+// any check whose derivation differs from main's is run as well.
 // Otherwise a part evaluates only the names of the others' checks: evaluating
 // them all takes longer than most parts' own.
 // nix-format and nix-lint run in branch CI only.
@@ -49,10 +48,6 @@ export function inScope(set: string, names: string[], differs: (name: string) =>
   return names.filter((n) => {
     if (n.endsWith("-run")) return false; // built as the smoke checks' inputs
     if (BRANCH_ONLY.has(n) && set !== "branch") return false;
-    // nixpkgs-stable changes no default check: like a repository with no
-    // packages, its flake-wide checks and any whose derivation isn't main's
-    // (the rest inherited from main, narrow.ts).
-    if (set === "nixpkgs-stable") return n !== "default-build" && (packageOf(n, PACKAGES) === null || differs(n));
     if (!source) return true; // candidate, final, main, branch, nixpkgs
     // default-build runs in the full suites only: its derivation is every
     // input's, and an input alone would download everything for it.
@@ -167,7 +162,7 @@ export function runSuite(set: string, system: string, part: string | undefined, 
   const inPart = (names: string[]) => names.filter((c) => !part || testPart(c, PACKAGES) === part).sort();
   let names: string[];
   let checks: Record<string, Check>;
-  if (SOURCES.some((x) => x.repo === set) || set === "nixpkgs-stable") {
+  if (SOURCES.some((x) => x.repo === set)) {
     // An input alone: every check's derivation beside main's, from the base
     // commit.
     const own = n.evaluate(system);

@@ -3,18 +3,17 @@
 // downgrades, incomplete releases, unavailable packages, and the nixpkgs
 // bump's due rule and budget.
 import { test, type TestContext } from "node:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import {
-  bumpBudget, bumpDue, bumper, DAY_MS, keyId, main, maybeBumpStable, pinFingerprint, Report, resolveRepo, retryRepos,
-  RELEASE_RUN_BUMP_MS, stableChecks, stableIo, type Io,
+  bumpBudget, bumpDue, bumper, DAY_MS, keyId, main, pinFingerprint, Report, resolveRepo, retryRepos,
+  RELEASE_RUN_BUMP_MS, type Io,
 } from "../scripts/update.ts";
-import { BUMP_BUDGET_MS } from "../scripts/lib/nixcache.ts";
+import { BUMP_BUDGET_MS, type Budget } from "../scripts/lib/nixcache.ts";
 import { fingerprint, requiredNames, sourceOf, type Release } from "../shared/sources.ts";
-import { movedTree } from "../scripts/lib/snapshot.ts";
-import { Failed, git, Integrity, Transient, type Pin } from "../scripts/lib/util.ts";
+import { Integrity, Transient, type Pin } from "../scripts/lib/util.ts";
 
 function temp(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "update-"));
@@ -344,7 +343,7 @@ test("the pinned release losing files isn't also an incomplete release; a releas
   assert.ok(r2.observations.some((o) => o.kind === "incomplete-ok" && o.version === "0.22.0" && /became eligible/.test(o.detail)));
 });
 
-test("the nixpkgs moves share one absolute deadline", async () => {
+test("the nixpkgs bump sets one absolute deadline", async () => {
   const { bumpLeft } = await import("../scripts/update.ts");
   const r = new Report(NOW);
   r.change({ repo: "photocraft", from: "1", to: "2", why: "" });
@@ -352,36 +351,13 @@ test("the nixpkgs moves share one absolute deadline", async () => {
   const clock = () => t;
   assert.equal(bumpLeft(r, clock, t, 20 * 60_000), 60_000);
   t += 25_000;
-  assert.equal(bumpLeft(r, clock, t - 25_000, 20 * 60_000), 35_000, "the second move gets what's left");
+  assert.equal(bumpLeft(r, clock, t - 25_000, 20 * 60_000), 35_000, "a later check gets what's left");
 });
 
-test("probed: a read with no pass closes resolve-failed: no eligible release, and the NixOS channels", async (t) => {
+test("probed: a read with no pass closes resolve-failed (no eligible release)", async () => {
   const pin = pinOf(rel("0.41.1"));
   const r = await run({ list: [], byTag: { "v0.41.1": rel("0.41.1") } }, pin);
   assert.ok(r.observations.some((o) => o.kind === "probed" && o.repo === pin.repo && !o.channel));
-  const dir = temp(t);
-  mkdirSync(join(dir, "versions"));
-  const rev = "b".repeat(40);
-  writeFileSync(join(dir, "versions", "nixpkgs-stable.json"), JSON.stringify({ name: "nixpkgs-stable", channel: "nixos-26.05", rev, narHash: "sha256-x" }));
-  const report = new Report(NOW);
-  const fakeIo = { ...stableIo, released: async () => false, rev: async () => rev };
-  await maybeBumpStable(report, new Set(), NOW, () => NOW.getTime(), NOW.getTime(), 20 * 60_000, fakeIo, dir, { lockChangedAt: null, releaseSince: null });
-  assert.ok(report.observations.some((o) => o.kind === "probed" && o.repo === "nixpkgs-stable"), JSON.stringify(report.observations));
-});
-
-test("stableChecks: a replaced snapshot file, marked or not, makes no fetchable claim", async (t) => {
-  const a = rel("0.21.1");
-  for (const marked of [false, true]) {
-    const pin = pinOf(a, marked ? { unavailable: { since: "2026-11-20T00:00:00Z", issue: 7, packages: ["pdfcraft"] } } : {});
-    const guiId = pin.packages["pdfcraft"]["x86_64-linux"].assetId;
-    const dir = temp(t);
-    writeFileSync(join(dir, "pdfcraft.json"), JSON.stringify(pin));
-    const report = new Report(NOW);
-    report.listings.set("pdfcraft", [{ ...a, assets: a.assets.filter((x) => Number(x.id) !== guiId) }]);
-    await stableChecks(report, io({ list: [], replaced: new Set([guiId]) }), dir);
-    const k = report.observations.map((o) => o.kind);
-    assert.ok(!k.includes("fetchable") && !k.includes("available"), `${marked ? "marked" : "unmarked"}: ${k.join(", ")}`);
-  }
 });
 
 test("an idle run reads a held release again and replaces its first verdict", async (t) => {
@@ -394,22 +370,12 @@ test("an idle run reads a held release again and replaces its first verdict", as
   fake.asset = async () => "replaced";
   const reads = t.mock.method(fake, "releases");
   await main(["--only", src.repo, "--held", held, "--out", out], fake);
-  const report: Report = JSON.parse(readFileSync(out, "utf8"));
+  const report = JSON.parse(readFileSync(out, "utf8"));
   assert.equal(reads.mock.callCount(), 2);
-  assert.deepEqual(report.changed.map((c) => c.to), ["999.0.0"]);
+  assert.deepEqual(Object.keys(report).sort(), ["changed", "checkedAt", "observations"]);
+  assert.deepEqual(report.changed.map((c: any) => c.to), ["999.0.0"]);
   assert.deepEqual(kinds(report), ["probed"]);
-});
-
-test("a deleted snapshot download marks only the affected stable package", async (t) => {
-  const dir = temp(t), pin = pinOf(rel("0.21.1"));
-  writeFileSync(join(dir, "pdfcraft.json"), JSON.stringify(pin));
-  const report = new Report(NOW);
-  const gone = new Set([pin.packages["pdfcraft-cli"]["aarch64-linux"].assetId]);
-  await stableChecks(report, io({ list: [], gone }), dir);
-  assert.equal(report.pins.size, 0);
-  assert.deepEqual(report.stablePins.get(src.repo)?.unavailable?.packages, ["pdfcraft-cli"]);
-  assert.equal(report.observations.find((o) => o.kind === "unavailable")?.channel, "stable");
-  assert.ok(kinds(report).includes("stable-unfetchable"));
+  assert.deepEqual(report.observations, [{ kind: "probed", repo: src.repo, version: null, detail: "" }]);
 });
 
 test("a failed cache lookup restores the original lock, even after nix flake update succeeded", async (t) => {
@@ -423,62 +389,19 @@ test("a failed cache lookup restores the original lock, even after nix flake upd
   assert.equal(readFileSync(path, "utf8"), lock("before"));
 });
 
-test("movedTree stops at each failed git step and cleans up the temporary index", async (t) => {
-  const dir = temp(t), indexDir = temp(t);
-  const cwd = process.cwd(), env = process.env;
-  process.chdir(dir);
-  try {
-    git("init", "-q");
-    mkdirSync("versions");
-    writeFileSync("versions/pdfcraft.json", "{}");
-    git("add", "versions");
-    const tree = git("write-tree");
-    process.env = { ...env, PATH: `${dir}:${env.PATH}`, RUNNER_TEMP: indexDir };
-    for (const step of ["ls-tree", "read-tree", "rm", "update-index", "write-tree", "diff"]) await t.test(step, () => {
-      writeFileSync("git", `#!/bin/sh
-if [ "$1" = "${step}" ]; then echo "index unavailable" >&2; exit 1; fi
-PATH="\${PATH#*:}" exec git "$@"
-`, { mode: 0o755 });
-      assert.throws(() => movedTree(tree), (e) => e instanceof Failed && e.message.includes(step) && e.message.includes("index unavailable"), step);
-      assert.deepEqual(readdirSync(indexDir), [], step);
-    });
-  } finally {
-    process.env = env;
-    process.chdir(cwd);
-  }
-});
-
-test("stable reads the release name from the redirect path alone", async (t) => {
-  let location = "";
-  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 302, headers: { location } }));
-  const released = () => stableIo.released("nixos-26.11");
-  for (location of ["https://releases.nixos.org/nixos/26.11/nixos-26.11beta123.abcdef/", "../nixos-26.11beta123.abcdef/?q=a/b",
-    "/nixos-26.11beta-410.67c24f6f8a7", "/nixos-26.11alpha122.3b50998b4fa", "/nixos-26.11pre131170.8be8c91d0a5"]) {
-    assert.equal(await released(), false, location);
-  }
-  location = "/nixos/26.11/nixos-26.11.1234.abcdef?beta#beta";
-  assert.equal(await released(), true);
-  for (location of ["https://releases.nixos.org/", "/nixos/26.11/", "?q=release", "https://[", "/nixos-26.05.123.abcdef", "/nixos-26.11rc1.abcdef"]) {
-    await assert.rejects(released(), (e: any) => e instanceof Transient && e.message.includes(location), location);
-  }
-});
-
-test("stable follows the newest non-beta channel only after the cache answers", async (t) => {
-  const dir = temp(t), path = join(dir, "versions", "nixpkgs-stable.json");
-  mkdirSync(join(dir, "versions"));
-  const old = { name: "nixpkgs-stable", channel: "nixos-26.05", rev: "a".repeat(40), narHash: "sha256-old" };
-  const next = { ...old, channel: "nixos-26.11", rev: "b".repeat(40), narHash: "sha256-new" };
-  writeFileSync(path, JSON.stringify(old));
-  t.mock.method(globalThis, "fetch", async (url: string) => {
-    const channel = new URL(url).pathname.slice(1);
-    if (channel.endsWith("/git-revision")) return new Response(channel === next.channel + "/git-revision" ? next.rev : old.rev);
-    return Response.redirect(`https://releases.nixos.org/${channel}${channel === next.channel ? "." : "beta"}123.abcdef`);
+test("a cache check that runs past its budget restores the original lock", async (t) => {
+  const dir = temp(t), path = join(dir, "flake.lock");
+  const lock = (rev: string) => JSON.stringify({ nodes: { nixpkgs: { locked: { rev } } } });
+  writeFileSync(path, lock("before"));
+  t.mock.method(bumper, "tops", () => ({}));
+  t.mock.method(bumper, "update", () => writeFileSync(path, lock("after")));
+  t.mock.method(bumper, "compare", async (_b: Record<string, string[]>, _n: Record<string, string[]>, budget: Budget) => {
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(budget.over, true);
+    return { missing: [], unknown: [] };
   });
-  for (const unknown of [["timeout"], []]) {
-    const report = new Report(NOW);
-    const fake = { ...stableIo, prefetch: () => next.narHash, check: async () => ({ missing: [], unknown }) };
-    await maybeBumpStable(report, new Set(), NOW, Date.now, Date.now(), 20 * 60_000, fake, dir, { lockChangedAt: NOW.getTime(), releaseSince: null });
-    assert.deepEqual(report.changed.map((c) => c.to), unknown.length ? [] : [next.rev]);
-    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), unknown.length ? old : next);
-  }
+  assert.deepEqual(await bumper.run(dir, 10), {
+    offered: false, from: "before", to: "after", missing: [], unknown: ["the cache check ran past its budget"],
+  });
+  assert.equal(readFileSync(path, "utf8"), lock("before"));
 });

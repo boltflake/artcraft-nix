@@ -42,9 +42,9 @@ export function problems(pin: any, file: string): string[] {
 if (import.meta.main) {
   let bad = 0;
   for (const dir of process.argv.slice(2)) {
-    const files = readdirSync(dir).filter((f) => f.endsWith(".json") && f !== "nixpkgs-stable.json");
+    const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
     const names = new Set(files.map((f) => f.slice(0, -5)));
-    if (!dir.endsWith("stable")) for (const s of SOURCES) if (!names.has(s.repo)) { bad++; console.log(`${dir}: no pin for ${s.repo}`); }
+    for (const s of SOURCES) if (!names.has(s.repo)) { bad++; console.log(`${dir}: no pin for ${s.repo}`); }
     for (const f of files) {
       for (const p of problems(JSON.parse(readFileSync(join(dir, f), "utf8")), f)) { bad++; console.log(`${dir}/${p}`); }
     }

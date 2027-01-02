@@ -146,10 +146,16 @@ Every update that changes an app's version gets a release here, named
 To hear about them, use Watch → Custom → Releases on the repository page, or
 the feed at <https://github.com/boltflake/artcraft-nix/releases.atom>.
 
-**nixpkgs** (the libraries the apps load) moves to the newest
-`nixos-unstable` after an app release (at most once a day), and at least
-once a week. A move waits until everything it needs is on cache.nixos.org,
-so you never compile nixpkgs yourself, and it's tested like any release.
+**This flake's pinned `nixpkgs`** (used by direct flake outputs such as
+`nix run` / `packages.<system>.*`, `default.nix`, and explicit pinned
+overrides via `programs.artcraft.packages` or
+`services.figcraft-server.package`) moves to the newest `nixos-unstable`
+after an app release (at most once a day), and at least once a week. A move
+waits until everything those direct packages need is on cache.nixos.org, so
+you never compile this flake's pinned nixpkgs yourself, and it's tested like
+any release. The NixOS and Home Manager modules and `overlays.default` build
+against your own `pkgs` by default (see
+[Package provenance and graphics](../README.md#package-provenance-and-graphics)).
 
 ## Signatures
 

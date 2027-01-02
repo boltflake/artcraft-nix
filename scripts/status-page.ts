@@ -14,7 +14,7 @@
 // builds the site from fixtures, offline (the same as status.ts's).
 import { createHash } from "node:crypto";
 import { CATEGORIES, companionsOf, PACKAGE_ORDER, TITLES, titleOf } from "./lib/titles.ts";
-import type { Delivery, DeliveryFigure, Released, Row, StableView } from "./status.ts";
+import type { Delivery, DeliveryFigure, Released, Row } from "./status.ts";
 import type { Live, PinState, StateName } from "./status-live.ts";
 
 /** Each kind of upstream release time: a short label, and why the delay
@@ -342,21 +342,7 @@ function notCounted(r: Row): string {
   }
 }
 
-/** The package's NixOS stable version when it differs from main's. */
-const stableOf = (stable: StableView | null, n: string) => stable?.differing.find((d) => d.name === n) ?? null;
-function stableWords(stable: StableView | null, n: string): string {
-  if (!stable) return "";
-  const d = stableOf(stable, n);
-  const gone = stable.unavailable.includes(n) ? ", unavailable there" : "";
-  if (!d) return `The same as main${gone}`;
-  if (d.marker === "main") return `${escape(d.stable ?? "")}, the same files; main marks it unavailable, the snapshot not yet`;
-  if (d.marker === "stable") return `${escape(d.stable ?? "")}, the same files; unavailable there, available again on main`;
-  if (d.stable === null) return `Not in the snapshot yet${gone}`;
-  if (d.stable === d.main) return `${escape(d.stable)}, main a newer build of it${gone}`;
-  return `${escape(d.stable)}, behind main${gone}`;
-}
-
-function details(r: Row, repo: string, s: PinState | undefined, stable: StableView | null): string {
+function details(r: Row, repo: string, s: PinState | undefined): string {
   const who = fullName(r.name);
   const items: string[] = [];
   if (s && s.state !== "current") {
@@ -367,7 +353,6 @@ function details(r: Row, repo: string, s: PinState | undefined, stable: StableVi
   items.push(`<dt>Released upstream</dt><dd>${r.released ? `${exact(r.released.at)} (${escape(KIND[r.released.kind].label)})${KIND[r.released.kind].why ? `. ${escape(KIND[r.released.kind].why!)}` : ""}` : "Not known"}</dd>`);
   items.push(`<dt>Published on <code>main</code></dt><dd>${r.published ? `${exact(r.published.at)}, ${r.published.release ? `in release <a href="${escape(releaseUrl(repo, r.published.release))}">${escape(r.published.release)}<span class="sr"> for ${escape(who)}</span></a>, ` : ""}<a href="https://github.com/${escape(repo)}/commit/${escape(r.published.commit)}">commit ${escape(r.published.commit.slice(0, 7))}<span class="sr"> for ${escape(who)}</span></a>` : "Not known"}</dd>`);
   if (r.unavailable) items.push(`<dt>Unavailable</dt><dd>Upstream's files for ${escape(r.version)} are gone, since ${exact(r.unavailable.since)}. Building it fails with a link to the issue; <code>default</code> and the module leave it out.</dd>`);
-  if (stable) items.push(`<dt>NixOS stable</dt><dd>${stableWords(stable, r.name)}</dd>`);
   const why = r.counted === true ? "" : `<p>${notCounted(r)}</p>`;
   const hist = r.history.length
     ? `<ol class="hist">${r.history.map((d) => `<li><span class="v">${version(d.version)}</span> <span>${escape(deliveryWords(d))}</span> <span class="muted">${exact(d.published.at)}${d.published.release ? ` · ${escape(d.published.release)}` : ""}</span></li>`).join("")}</ol>`
@@ -378,16 +363,13 @@ function details(r: Row, repo: string, s: PinState | undefined, stable: StableVi
 </div></details>`;
 }
 
-function row(r: Row, repo: string, live: Live | null, stable: StableView | null, sample: Set<string>): string {
+function row(r: Row, repo: string, live: Live | null, sample: Set<string>): string {
   const t = TITLES[r.name];
   const s = live ? live.states[r.name] ?? { state: "not-checked" as const } : undefined;
   const who = fullName(r.name);
   const heading = `<h3 class="pkg-name">${escape(titleOf(r.name))}</h3>`;
   const tags = sample.has(r.name) ? ` <span class="tag sample">sample</span>` : "";
   const ver = r.notes ? `<a class="hit" href="${escape(r.notes)}">${version(r.version)}<span class="sr">, release notes for ${escape(who)}</span></a>` : version(r.version);
-  const behind = stableOf(stable, r.name);
-  const stableTag = behind && behind.stable !== null && behind.stable !== behind.main ? `<span class="sub">stable ${version(behind.stable)}</span>`
-    : behind && behind.stable === null ? `<span class="sub">not on stable yet</span>` : "";
   let stateCell = "";
   if (s) {
     const words = version(says(s));
@@ -398,10 +380,10 @@ function row(r: Row, repo: string, live: Live | null, stable: StableView | null,
   }
   return `<li class="pkg${t?.companionOf ? " sub-pkg" : ""}" id="pkg-${escape(r.name)}" data-v="${escape(r.version)}">
 <div class="cell who">${heading} <code class="attr">${escape(r.name)}</code>${tags}${t ? `<p class="desc">${text(t.description)}</p>` : ""}</div>
-${stateCell}<div class="meta"><div class="cell ver"><span class="lbl">On main </span>${ver}${stableTag}</div>
+${stateCell}<div class="meta"><div class="cell ver"><span class="lbl">On main </span>${ver}</div>
 <div class="cell dlv"><span class="lbl">Delivery </span>${deliveryCell(r)}</div>
 <div class="cell recent"><span class="lbl">Recent deliveries </span>${strip(r.history)}</div></div>
-${details(r, repo, s, stable)}
+${details(r, repo, s)}
 </li>`;
 }
 
@@ -417,33 +399,10 @@ function pageSections(list: Row[]): { id: string; title: string; names: string[]
   return [...sections, { id: "other", title: "Other", names: other }].filter((s) => s.names.length);
 }
 
-/** The NixOS stable lines, two separate facts: whether the snapshot has
- * main's pins (current, or behind with what differs), and whether stable
- * builds pass (from the open stable-broken issue; left out without the
- * live reads). */
-function stableLine(v: StableView, repo: string): string {
-  const on = v.channel ? ` (<code>${escape(v.channel)}</code>)` : "";
-  const issue = (n: number | null, words: string) => (n === null ? "" : ` <a href="https://github.com/${escape(repo)}/issues/${n}">${words} (#${n})</a>`);
-  const gone = v.unavailable.length ? ` Unavailable there: ${v.unavailable.map((n) => escape(titleOf(n))).join(", ")}.` : "";
-  const each = v.differing.map((d) =>
-    d.marker === "main" ? `${escape(titleOf(d.name))} ${escape(d.main)} unavailable on main, not yet in the snapshot`
-    : d.marker === "stable" ? `${escape(titleOf(d.name))} ${escape(d.main)} available again on main, still unavailable in the snapshot`
-    : d.stable !== null && d.stable === d.main
-      ? `${escape(titleOf(d.name))} ${escape(d.stable)}, main a newer build of it`
-      : `${escape(titleOf(d.name))} ${d.stable === null ? "not yet" : escape(d.stable)}, main ${escape(d.main)}`);
-  const snapshot = v.current
-    ? `<p class="card-note stable-snapshot"><strong>Snapshot${on}:</strong> current, the same pins as main.${gone}</p>`
-    : `<p class="card-note stable-snapshot"><strong>Snapshot${on}:</strong> behind main: ${each.join("; ")}.${issue(v.issue, "Why")}${gone}</p>`;
-  const builds = v.builds === "broken"
-    ? `<p class="card-note stable-builds"><strong>Builds:</strong> failing on NixOS stable; the snapshot doesn't move until they pass.${issue(v.broken, "Issue")}</p>`
-    : v.builds === "ok" ? `<p class="card-note stable-builds"><strong>Builds:</strong> passing, no open stable failure.</p>` : "";
-  return snapshot + builds;
-}
-
-function section(id: string, title: string, count: number | null, body: string, live: boolean, before = ""): string {
+function section(id: string, title: string, count: number, body: string, live: boolean): string {
   return `<section class="group" aria-labelledby="${id}">
-<h2 id="${id}">${escape(title)}${count === null ? "" : ` <span class="count">${count}</span>`}</h2>
-<div class="card">${before}${body ? `${COLS(live)}\n${body}` : ""}</div>
+<h2 id="${id}">${escape(title)} <span class="count">${count}</span></h2>
+<div class="card">${body ? `${COLS(live)}\n${body}` : ""}</div>
 </section>`;
 }
 
@@ -490,16 +449,13 @@ const previewTags = (repo: string) => {
 `;
 };
 
-export function html(list: Row[], repo: string, live: Live | null = null, id = "", stable: StableView | null = null, delivery: DeliveryFigure | null = null,
+export function html(list: Row[], repo: string, live: Live | null = null, id = "", delivery: DeliveryFigure | null = null,
   demo: DemoInfo | null = null, target = 9 * 60): string {
   const by = new Map(list.map((r) => [r.name, r]));
   const repoUrl = `https://github.com/${escape(repo)}`;
   const sample = new Set(demo?.sample ?? []);
-  const ul = (names: string[]) => `<ul class="pkgs" role="list">\n${names.map((n) => row(by.get(n)!, repo, live, stable, sample)).join("\n")}\n</ul>`;
-  const sections = [
-    ...pageSections(list).map((c) => section(c.id, c.title, c.names.filter((n) => !TITLES[n]?.companionOf).length, ul(c.names), !!live)),
-    stable ? section("nixos-stable", "NixOS stable", null, "", !!live, stableLine(stable, repo)) : "",
-  ].filter(Boolean).join("\n");
+  const ul = (names: string[]) => `<ul class="pkgs" role="list">\n${names.map((n) => row(by.get(n)!, repo, live, sample)).join("\n")}\n</ul>`;
+  const sections = pageSections(list).map((c) => section(c.id, c.title, c.names.filter((n) => !TITLES[n]?.companionOf).length, ul(c.names), !!live)).join("\n");
   const legend = (["good", "fair", "slow"] as const).map((t) => `<li><svg class="band-mark" viewBox="0 0 6 16" aria-hidden="true">${bar({ gap: { good: 60, fair: 3600, slow: 6 * 3600 }[t], released: { at: "", kind: "published" } }, 0)}</svg>${BAND[t]}</li>`).join("")
     + `<li><svg class="band-mark" viewBox="0 0 6 16" aria-hidden="true">${bar({ gap: 60, released: { at: "", kind: "seen" } }, 0)}</svg>approximate</li>`
     + `<li><svg class="band-mark" viewBox="0 0 6 16" aria-hidden="true">${bar({ gap: null, released: null }, 0)}</svg>not known</li>`;
@@ -658,8 +614,6 @@ h1 { font-size: 1.25rem; line-height: 1.75rem; font-weight: 500; color: var(--mu
 .group > h2 { display: flex; align-items: center; gap: .5rem; font-size: 1.125rem; line-height: 1.5rem; font-weight: 600; margin-bottom: .75rem; }
 .count { font-size: .75rem; line-height: 1rem; font-weight: 600; color: var(--muted); background: var(--none-bg); border-radius: 999px; padding: .125rem .5rem; font-variant-numeric: tabular-nums; }
 .card { overflow: hidden; }
-.card-note { padding: 1rem; color: var(--muted); font-size: .875rem; line-height: 1.25rem; border-bottom: 1px solid var(--line); }
-.card-note:last-child { border-bottom: 0; }
 /* A companion, under its app: a line down the left joins it to the app's
    row. It sits in the row's own padding, with its content indented past it:
    the whole row on narrow screens, and on wide ones the name and the details

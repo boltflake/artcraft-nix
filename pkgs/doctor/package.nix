@@ -14,7 +14,6 @@
   findutils,
   dbus,
   packages,
-  nixpkgs ? "unstable",
 }:
 let
   plain = p: builtins.unsafeDiscardStringContext (toString p);
@@ -31,7 +30,7 @@ let
     }"
   ) (builtins.filter (n: packages ? ${n}) names.all);
   data = writeText "artcraft-nix-doctor-data" ''
-    NIXPKGS=${lib.escapeShellArg nixpkgs}
+    NIXPKGS=${lib.escapeShellArg (builtins.unsafeDiscardStringContext lib.version)}
     PACKAGES=${lib.escapeShellArg (lib.concatStringsSep "\n" rows)}
     BLOCKED=${lib.escapeShellArg (toString blocked)}
     COMPANIONS=${lib.escapeShellArg (toString names.companions)}
